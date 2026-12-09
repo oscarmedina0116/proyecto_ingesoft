@@ -1,3 +1,8 @@
+import {
+  ApiResponseValidationError,
+  ResponseValidator,
+} from './response-validation';
+
 /**
  * @file client.ts
  * @description Cliente HTTP transversal con control de timeout de 10 segundos (DDR-03)
@@ -43,6 +48,13 @@ export const GOOGLE_RECONNECT_REQUIRED_MESSAGE =
 export const GOOGLE_SYNC_CONNECTION_ERROR_MESSAGE =
   'Error de conexión. No se pudo sincronizar tu cita con Google Calendar. Revisa tu conexión a internet; reintentaremos automáticamente.';
 
+export const INVALID_API_RESPONSE_MESSAGE =
+  'El servidor respondió con datos inesperados. Intenta de nuevo en unos minutos; si persiste, avisa al equipo de UNAL-SPACE.';
+
+export const INVALID_API_RESPONSE_ERROR_CODE = 'INVALID_API_RESPONSE';
+
+export const INVALID_API_RESPONSE_STATUS = 502;
+
 export const STORAGE_TOKEN_KEY = 'UNAL_SPACE_JWT_TOKEN';
 
 export const DEFAULT_HTTP_ERROR_STATUS = 503;
@@ -76,6 +88,16 @@ export class ApiServiceError extends Error {
     this.errorCode = errorCode;
   }
 }
+
+/**
+ * Opciones de `ApiClient.requestJson`. `responseValidator` (T05 / SCRUM-9) valida el cuerpo JSON
+ * en tiempo de ejecución antes de entregarlo; si falla se lanza `ApiServiceError` con código
+ * `INVALID_API_RESPONSE` en vez de propagar datos con forma incorrecta a la interfaz.
+ */
+export type ApiRequestOptions<T> = RequestInit & {
+  fallbackErrorMessage?: string;
+  responseValidator?: ResponseValidator<T>;
+};
 
 /**
  * Clase cliente HTTP para comunicarse con el API Gateway de UNALSpace.
@@ -123,16 +145,18 @@ export class ApiClient {
    */
   public static async requestJson<T>(
     endpointPath: string,
-    requestOptions: RequestInit & { fallbackErrorMessage?: string } = {}
+    requestOptions: ApiRequestOptions<T> = {}
   ): Promise<T> {
+    let { fallbackErrorMessage, responseValidator, ...fetchOptions } =
+      requestOptions;
     let abortController = new AbortController();
     let timeoutIdentifier = window.setTimeout(
       () => abortController.abort(),
       API_TIMEOUT_MS
     );
 
-    let requestHeaders = new Headers(requestOptions.headers || {});
-    if (!requestHeaders.has('Content-Type') && requestOptions.body) {
+    let requestHeaders = new Headers(fetchOptions.headers || {});
+    if (!requestHeaders.has('Content-Type') && fetchOptions.body) {
       requestHeaders.set('Content-Type', 'application/json');
     }
 
@@ -141,11 +165,11 @@ export class ApiClient {
     }
 
     let fallbackMessage =
-      requestOptions.fallbackErrorMessage || AVAILABILITY_CONNECTION_ERROR_MESSAGE;
+      fallbackErrorMessage || AVAILABILITY_CONNECTION_ERROR_MESSAGE;
 
     try {
       let httpResponse = await fetch(`${API_BASE_URL}${endpointPath}`, {
-        ...requestOptions,
+        ...fetchOptions,
         headers: requestHeaders,
         signal: abortController.signal,
       });
@@ -154,7 +178,7 @@ export class ApiClient {
         ApiClient.setAuthToken(null);
         requestHeaders.delete('Authorization');
         httpResponse = await fetch(`${API_BASE_URL}${endpointPath}`, {
-          ...requestOptions,
+          ...fetchOptions,
           headers: requestHeaders,
           signal: abortController.signal,
         });
@@ -175,7 +199,25 @@ export class ApiClient {
         );
       }
 
-      return responsePayload as T;
+      if (!responseValidator) {
+        return responsePayload as T;
+      }
+
+      try {
+        return responseValidator(responsePayload);
+      } catch (validationError) {
+        if (validationError instanceof ApiResponseValidationError) {
+          console.error(
+            `[UNAL-SPACE] ${endpointPath}: ${validationError.message}`
+          );
+          throw new ApiServiceError(
+            INVALID_API_RESPONSE_MESSAGE,
+            INVALID_API_RESPONSE_STATUS,
+            INVALID_API_RESPONSE_ERROR_CODE
+          );
+        }
+        throw validationError;
+      }
     } catch (caughtError) {
       if (caughtError instanceof ApiServiceError) {
         throw caughtError;

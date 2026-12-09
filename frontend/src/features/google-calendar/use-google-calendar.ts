@@ -8,6 +8,13 @@ import {
   ReservationSyncDispatchFeedback,
   StudentReservationCalendarItem,
 } from './google-calendar.types';
+import {
+  GOOGLE_CONNECTION_STATUS_RESPONSE,
+  OAUTH_AUTHORIZATION_RESPONSE,
+  OAuthAuthorizationData,
+  STUDENT_RESERVATIONS_RESPONSE,
+  SYNC_DISPATCH_FEEDBACK_RESPONSE,
+} from './google-calendar.schemas';
 
 export const GOOGLE_CALENDAR_STATUS_QUERY_KEY = 'google-calendar-status';
 export const GOOGLE_CALENDAR_RESERVATIONS_QUERY_KEY =
@@ -24,13 +31,10 @@ export class GoogleCalendarFrontendService {
    * @returns {Promise<GoogleConnectionStatusData>} Estado de conexión y divulgación de permisos.
    */
   public static async getConnectionStatus(): Promise<GoogleConnectionStatusData> {
-    let apiResponse = await ApiClient.requestJson<{
-      success: boolean;
-      data: GoogleConnectionStatusData;
-    }>(`${GOOGLE_CALENDAR_API_BASE_PATH}/status`, {
+    return ApiClient.requestJson<GoogleConnectionStatusData>(`${GOOGLE_CALENDAR_API_BASE_PATH}/status`, {
       fallbackErrorMessage: GOOGLE_SYNC_CONNECTION_ERROR_MESSAGE,
+      responseValidator: GOOGLE_CONNECTION_STATUS_RESPONSE,
     });
-    return apiResponse.data;
   }
 
   /**
@@ -38,25 +42,12 @@ export class GoogleCalendarFrontendService {
    *
    * @returns {Promise<{ authorizationUrl: string; scopes: string[]; calendarName: string; descripcionPermisos: string }>} Datos de redirección OAuth.
    */
-  public static async requestOAuthAuthorizationUrl(): Promise<{
-    authorizationUrl: string;
-    scopes: string[];
-    calendarName: string;
-    descripcionPermisos: string;
-  }> {
-    let apiResponse = await ApiClient.requestJson<{
-      success: boolean;
-      data: {
-        authorizationUrl: string;
-        scopes: string[];
-        calendarName: string;
-        descripcionPermisos: string;
-      };
-    }>(`${GOOGLE_CALENDAR_API_BASE_PATH}/oauth/authorize`, {
+  public static async requestOAuthAuthorizationUrl(): Promise<OAuthAuthorizationData> {
+    return ApiClient.requestJson<OAuthAuthorizationData>(`${GOOGLE_CALENDAR_API_BASE_PATH}/oauth/authorize`, {
       method: 'POST',
       fallbackErrorMessage: GOOGLE_SYNC_CONNECTION_ERROR_MESSAGE,
+      responseValidator: OAUTH_AUTHORIZATION_RESPONSE,
     });
-    return apiResponse.data;
   }
 
   /**
@@ -65,14 +56,11 @@ export class GoogleCalendarFrontendService {
    * @returns {Promise<GoogleConnectionStatusData>} Nuevo estado `"No conectado"`.
    */
   public static async disconnectAccount(): Promise<GoogleConnectionStatusData> {
-    let apiResponse = await ApiClient.requestJson<{
-      success: boolean;
-      data: GoogleConnectionStatusData;
-    }>(`${GOOGLE_CALENDAR_API_BASE_PATH}/disconnect`, {
+    return ApiClient.requestJson<GoogleConnectionStatusData>(`${GOOGLE_CALENDAR_API_BASE_PATH}/disconnect`, {
       method: 'POST',
       fallbackErrorMessage: GOOGLE_SYNC_CONNECTION_ERROR_MESSAGE,
+      responseValidator: GOOGLE_CONNECTION_STATUS_RESPONSE,
     });
-    return apiResponse.data;
   }
 
   /**
@@ -83,13 +71,10 @@ export class GoogleCalendarFrontendService {
   public static async getStudentReservations(): Promise<
     StudentReservationCalendarItem[]
   > {
-    let apiResponse = await ApiClient.requestJson<{
-      success: boolean;
-      data: StudentReservationCalendarItem[];
-    }>(`${GOOGLE_CALENDAR_API_BASE_PATH}/reservations`, {
+    return ApiClient.requestJson<StudentReservationCalendarItem[]>(`${GOOGLE_CALENDAR_API_BASE_PATH}/reservations`, {
       fallbackErrorMessage: GOOGLE_SYNC_CONNECTION_ERROR_MESSAGE,
+      responseValidator: STUDENT_RESERVATIONS_RESPONSE,
     });
-    return apiResponse.data;
   }
 
   /**
@@ -101,14 +86,11 @@ export class GoogleCalendarFrontendService {
   public static async retryReservationSynchronization(
     reservaId: string
   ): Promise<ReservationSyncDispatchFeedback> {
-    let apiResponse = await ApiClient.requestJson<{
-      success: boolean;
-      data: ReservationSyncDispatchFeedback;
-    }>(`${GOOGLE_CALENDAR_API_BASE_PATH}/reservations/${reservaId}/retry`, {
+    return ApiClient.requestJson<ReservationSyncDispatchFeedback>(`${GOOGLE_CALENDAR_API_BASE_PATH}/reservations/${reservaId}/retry`, {
       method: 'POST',
       fallbackErrorMessage: GOOGLE_SYNC_CONNECTION_ERROR_MESSAGE,
+      responseValidator: SYNC_DISPATCH_FEEDBACK_RESPONSE,
     });
-    return apiResponse.data;
   }
 }
 
