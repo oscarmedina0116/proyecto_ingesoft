@@ -18,7 +18,7 @@ import {
   GoogleApiConfigService,
 } from '../../shared/config/google-api-config';
 import { ApplicationError } from '../../shared/middlewares/error-handler';
-import { DEFAULT_JWT_SECRET } from '../../shared/middlewares/auth-jwt';
+import { resolveJwtSecret } from '../../shared/middlewares/auth-jwt';
 import { TokenCipherService } from '../../shared/security/token-cipher';
 import {
   BulkCalendarScheduleResultDto,
@@ -118,7 +118,7 @@ export class GoogleCalendarService {
    * @returns {string} Token JWT firmado para enviar en el parámetro `state` a Google.
    */
   public signOAuthStateToken(statePayload: OAuthPkceStatePayload): string {
-    let signingSecret = process.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+    let signingSecret = resolveJwtSecret();
     let claimsToSign: SignedStateJwtClaims = {
       ...statePayload,
       purpose: OAUTH_STATE_PURPOSE_CLAIM,
@@ -136,7 +136,7 @@ export class GoogleCalendarService {
    */
   public verifyOAuthStateToken(stateToken: string): OAuthPkceStatePayload {
     try {
-      let signingSecret = process.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+      let signingSecret = resolveJwtSecret();
       let decodedClaims = jwt.verify(
         stateToken,
         signingSecret

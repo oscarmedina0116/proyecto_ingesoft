@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { ApplicationError } from './error-handler';
@@ -21,7 +22,56 @@ declare global {
   }
 }
 
-export const DEFAULT_JWT_SECRET = 'unal-space-sede-bogota-jwt-secret-2026';
+/**
+ * Secretos que estuvieron publicados en el repositorio (código o `.env.example`).
+ * Firmar con ellos permitiría a cualquiera fabricar sesiones válidas, así que nunca se aceptan.
+ */
+export const PUBLISHED_JWT_SECRETS: readonly string[] = [
+  'unal-space-sede-bogota-jwt-secret-2026',
+];
+
+/** Longitud mínima aceptada para `JWT_SECRET`. */
+export const MIN_JWT_SECRET_LENGTH = 32;
+
+let ephemeralDevelopmentSecret: string | null = null;
+
+/**
+ * Devuelve el secreto con el que se firman los JWT institucionales y el `state` OAuth.
+ *
+ * - Con `JWT_SECRET` válido (≥ 32 caracteres y no publicado) usa ese valor.
+ * - En producción, sin un `JWT_SECRET` válido, lanza un error: el servidor no debe arrancar.
+ * - Fuera de producción genera un secreto aleatorio por proceso (las sesiones se invalidan al
+ *   reiniciar el backend) y lo avisa una sola vez en consola.
+ *
+ * @param {NodeJS.ProcessEnv} [environmentVariables] Variables de entorno (inyectables en pruebas).
+ * @returns {string} Secreto de firma.
+ */
+export function resolveJwtSecret(
+  environmentVariables: NodeJS.ProcessEnv = process.env
+): string {
+  let configuredSecret = (environmentVariables.JWT_SECRET || '').trim();
+  let isUsableSecret =
+    configuredSecret.length >= MIN_JWT_SECRET_LENGTH &&
+    !PUBLISHED_JWT_SECRETS.includes(configuredSecret);
+
+  if (isUsableSecret) {
+    return configuredSecret;
+  }
+
+  if (environmentVariables.NODE_ENV === 'production') {
+    throw new Error(
+      `JWT_SECRET es obligatorio en producción: debe tener al menos ${MIN_JWT_SECRET_LENGTH} caracteres y no puede ser un valor publicado en el repositorio.`
+    );
+  }
+
+  if (!ephemeralDevelopmentSecret) {
+    ephemeralDevelopmentSecret = crypto.randomBytes(48).toString('hex');
+    console.warn(
+      '[UNAL-SPACE] JWT_SECRET ausente o inseguro: se usa un secreto aleatorio temporal. Las sesiones se cerrarán al reiniciar el backend. Define JWT_SECRET en backend/.env.'
+    );
+  }
+  return ephemeralDevelopmentSecret;
+}
 export const JWT_TOKEN_ISSUER = 'unal-space-bogota';
 export const JWT_EXPIRATION_TIME = '30d';
 export const BEARER_HEADER_PREFIX = 'Bearer ';
@@ -46,7 +96,7 @@ export class JwtAuthMiddleware {
    * @returns {string} Clave secreta JWT configurada en el entorno.
    */
   private static getSecretKey(): string {
-    return process.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+    return resolveJwtSecret();
   }
 
   /**
