@@ -13,8 +13,19 @@ export const MINIMUM_ENVELOPE_BYTE_LENGTH =
   1;
 export const MAX_POSTGRES_SMALLINT_KEY_VERSION = 32767;
 export const DEFAULT_KEY_VERSION = 1;
-export const DEFAULT_DEV_FALLBACK_KEY_HEX =
-  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+/**
+ * Claves que estuvieron publicadas en el repositorio (código o `.env.example`).
+ * Un refresh token cifrado con una clave pública está, en la práctica, en texto plano.
+ */
+export const PUBLISHED_ENCRYPTION_KEYS_HEX: readonly string[] = [
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+];
+
+/**
+ * Clave aleatoria de respaldo fuera de producción, distinta en cada arranque del proceso.
+ * Los tokens cifrados con ella no se pueden leer tras reiniciar: hay que reconectar Google.
+ */
+let ephemeralDevelopmentKeyHex: string | null = null;
 
 export type TokenCipherErrorCode =
   | 'INVALID_ENCRYPTION_KEY'
@@ -181,6 +192,16 @@ export class TokenCipherService {
     let isProductionEnvironment =
       environmentVariables.NODE_ENV === 'production';
 
+    if (PUBLISHED_ENCRYPTION_KEYS_HEX.includes(rawActiveKey.toLowerCase())) {
+      if (isProductionEnvironment) {
+        throw new TokenCipherError(
+          'TOKEN_ENCRYPTION_KEY usa una clave publicada en el repositorio; genera una nueva.',
+          'INVALID_ENCRYPTION_KEY'
+        );
+      }
+      rawActiveKey = '';
+    }
+
     if (!rawActiveKey) {
       if (isProductionEnvironment) {
         throw new TokenCipherError(
@@ -188,7 +209,13 @@ export class TokenCipherService {
           'INVALID_ENCRYPTION_KEY'
         );
       }
-      rawActiveKey = DEFAULT_DEV_FALLBACK_KEY_HEX;
+      if (!ephemeralDevelopmentKeyHex) {
+        ephemeralDevelopmentKeyHex = crypto.randomBytes(32).toString('hex');
+        console.warn(
+          '[UNAL-SPACE] TOKEN_ENCRYPTION_KEY ausente o publicada: se usa una clave aleatoria temporal. Al reiniciar el backend habrá que reconectar Google Calendar. Define TOKEN_ENCRYPTION_KEY en backend/.env.'
+        );
+      }
+      rawActiveKey = ephemeralDevelopmentKeyHex;
     }
 
     let configuredVersionText = (

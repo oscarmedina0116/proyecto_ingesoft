@@ -1,4 +1,4 @@
-# UNALSpace — Sistema Integral para la Gestión y Reserva de Espacios Universitarios (MVP · Incremento 1)
+# UNALSpace — Sistema Integral para la Gestión y Reserva de Espacios Universitarios (MVP · Incrementos 1 y 2)
 
 **Universidad Nacional de Colombia — Sede Bogotá · Facultad de Ingeniería**  
 **Asignatura:** Ingeniería de Software I  
