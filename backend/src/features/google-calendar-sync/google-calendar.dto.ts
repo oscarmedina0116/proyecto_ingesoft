@@ -32,17 +32,6 @@ export const RESERVATION_ID_PARAMS_SCHEMA = z.object({
     .uuid('El identificador de la cita (reservaId) debe ser un UUID válido.'),
 });
 
-export const RESCHEDULE_RESERVATION_SCHEMA = z.object({
-  fecha: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'El formato de fecha debe ser YYYY-MM-DD'),
-  horaInicio: z
-    .string()
-    .regex(/^\d{2}:\d{2}$/, 'El formato de horaInicio debe ser HH:MM'),
-  duracionMinutos: z.number().int().min(60).max(120).optional().default(60),
-  espacioId: z.string().uuid().optional(),
-});
-
 export interface OAuthPkceStatePayload {
   usuarioId: string;
   codeVerifier: string;

@@ -5,6 +5,15 @@ import {
   GoogleApiConfigService,
 } from '../../shared/config/google-api-config';
 import { CalendarEventUpsertInput } from './google-calendar.dto';
+import {
+  GOOGLE_CALENDAR_RESOURCE_SCHEMA,
+  GOOGLE_EVENT_RESOURCE_SCHEMA,
+  GOOGLE_TOKEN_RESPONSE_SCHEMA,
+  GOOGLE_USERINFO_SCHEMA,
+  GoogleApiResponseValidationError,
+  extractVerifiedEmailFromIdToken,
+  parseGoogleApiPayload,
+} from './google-api-responses.schema';
 
 export type GoogleErrorCategory =
   | 'AUTH_REVOKED'
@@ -26,6 +35,30 @@ export interface ExchangedGoogleTokens {
   accessToken: string | null;
   grantedScopes: string[];
   googleEmail: string | null;
+}
+
+/**
+ * [T05 / SCRUM-9] Comprueba que Google devolvió el evento con el ID determinista que enviamos.
+ * Si no coincide, la cita quedaría vinculada a un evento distinto del que creemos haber escrito.
+ *
+ * @param {unknown} eventData Cuerpo devuelto por `events.insert` / `events.patch`.
+ * @param {string} expectedEventId ID determinista calculado para la cita.
+ * @param {string} contextDescription Operación que produjo la respuesta.
+ * @returns {void}
+ */
+export function assertEventMatchesExpectedId(
+  eventData: unknown,
+  expectedEventId: string,
+  contextDescription: string
+): void {
+  let eventResource = parseGoogleApiPayload(
+    GOOGLE_EVENT_RESOURCE_SCHEMA,
+    eventData,
+    contextDescription
+  );
+  if (eventResource.id !== expectedEventId) {
+    throw new GoogleApiResponseValidationError(contextDescription, ['id']);
+  }
 }
 
 export interface GoogleCalendarExternalGateway {
@@ -106,6 +139,16 @@ export function sanitizeGoogleErrorMessage(rawErrorMessage: string): string {
 export function classifyGoogleApiError(
   caughtError: unknown
 ): ClassifiedGoogleApiError {
+  // [T05 / SCRUM-9] Una respuesta de Google con forma inválida no se arregla reintentando.
+  if (caughtError instanceof GoogleApiResponseValidationError) {
+    return {
+      category: 'PERMANENT_ERROR',
+      httpStatus: null,
+      errorCode: caughtError.errorCode,
+      safeMessage: caughtError.message,
+    };
+  }
+
   let errorObject = (caughtError || {}) as Record<string, any>;
   let responseObject = errorObject.response as Record<string, any> | undefined;
   let responseData = responseObject?.data as Record<string, any> | undefined;
@@ -277,8 +320,13 @@ export class GoogleApisCalendarGateway
       codeVerifier: parameters.codeVerifier,
     });
 
-    let credentials = tokenResponse.tokens;
-    oauthClient.setCredentials(credentials);
+    // [T05 / SCRUM-9] Validar el cuerpo devuelto por el endpoint de tokens antes de usarlo.
+    let credentials = parseGoogleApiPayload(
+      GOOGLE_TOKEN_RESPONSE_SCHEMA,
+      tokenResponse.tokens,
+      'intercambio de código OAuth'
+    );
+    oauthClient.setCredentials(tokenResponse.tokens);
 
     let grantedScopes = credentials.scope
       ? credentials.scope
@@ -287,15 +335,23 @@ export class GoogleApisCalendarGateway
           .filter(Boolean)
       : [...configuration.scopes];
 
-    let resolvedGoogleEmail = this.extractEmailFromIdToken(
-      credentials.id_token || undefined
+    let resolvedGoogleEmail = extractVerifiedEmailFromIdToken(
+      credentials.id_token,
+      configuration.clientId
     );
 
     if (!resolvedGoogleEmail && credentials.access_token) {
       try {
         let oauth2Api = google.oauth2({ version: 'v2', auth: oauthClient });
         let userInfoResponse = await oauth2Api.userinfo.get();
-        resolvedGoogleEmail = userInfoResponse.data.email || null;
+        let userInfoResult = GOOGLE_USERINFO_SCHEMA.safeParse(
+          userInfoResponse.data
+        );
+        resolvedGoogleEmail =
+          userInfoResult.success &&
+          userInfoResult.data.verified_email !== false
+            ? userInfoResult.data.email
+            : null;
       } catch {
         // Si el usuario otorgó únicamente calendar.app.created sin email, continuamos sin fallar.
       }
@@ -309,30 +365,6 @@ export class GoogleApisCalendarGateway
     };
   }
 
-  /**
-   * Extrae la reclamación `email` del payload de un `id_token` OpenID Connect emitido por Google.
-   *
-   * @param {string} [idTokenJwt] Token JWT OpenID Connect opcional devuelto en el intercambio OAuth.
-   * @returns {string | null} Correo electrónico de la cuenta de Google o `null` si no está presente.
-   */
-  private extractEmailFromIdToken(idTokenJwt?: string): string | null {
-    if (!idTokenJwt) {
-      return null;
-    }
-    let jwtSegments = idTokenJwt.split('.');
-    if (jwtSegments.length < 2) {
-      return null;
-    }
-    try {
-      let decodedJson = Buffer.from(jwtSegments[1], 'base64url').toString(
-        'utf-8'
-      );
-      let parsedClaims = JSON.parse(decodedJson) as { email?: string };
-      return typeof parsedClaims.email === 'string' ? parsedClaims.email : null;
-    } catch {
-      return null;
-    }
-  }
 
   /**
    * Construye un cliente autenticado de Google Calendar API v3 usando exclusivamente el `refreshToken` en memoria.
@@ -371,8 +403,11 @@ export class GoogleApisCalendarGateway
         let existingResponse = await calendarClient.calendars.get({
           calendarId: existingCalendarId,
         });
-        if (existingResponse.data.id) {
-          return existingResponse.data.id;
+        let existingCalendar = GOOGLE_CALENDAR_RESOURCE_SCHEMA.safeParse(
+          existingResponse.data
+        );
+        if (existingCalendar.success) {
+          return existingCalendar.data.id;
         }
       } catch (caughtError) {
         let classified = classifyGoogleApiError(caughtError);
@@ -405,13 +440,11 @@ export class GoogleApisCalendarGateway
       },
     });
 
-    if (!createdCalendarResponse.data.id) {
-      throw new Error(
-        'Google Calendar API no devolvió un identificador al crear el calendario secundario UNAL-SPACE.'
-      );
-    }
-
-    return createdCalendarResponse.data.id;
+    return parseGoogleApiPayload(
+      GOOGLE_CALENDAR_RESOURCE_SCHEMA,
+      createdCalendarResponse.data,
+      'creación del calendario secundario UNAL-SPACE'
+    ).id;
   }
 
   /**
@@ -477,6 +510,11 @@ export class GoogleApisCalendarGateway
         calendarId,
         requestBody: eventResource,
       });
+      assertEventMatchesExpectedId(
+        insertResponse.data,
+        eventPayload.eventId,
+        'events.insert'
+      );
       return { httpStatus: insertResponse.status || 200 };
     } catch (caughtError) {
       let classified = classifyGoogleApiError(caughtError);
@@ -487,6 +525,11 @@ export class GoogleApisCalendarGateway
           eventId: eventPayload.eventId,
           requestBody: patchResource,
         });
+        assertEventMatchesExpectedId(
+          patchResponse.data,
+          eventPayload.eventId,
+          'events.patch tras 409'
+        );
         return { httpStatus: patchResponse.status || 200 };
       }
       throw caughtError;
@@ -517,6 +560,11 @@ export class GoogleApisCalendarGateway
         eventId: eventPayload.eventId,
         requestBody: patchResource,
       });
+      assertEventMatchesExpectedId(
+        patchResponse.data,
+        eventPayload.eventId,
+        'events.patch'
+      );
       return { httpStatus: patchResponse.status || 200 };
     } catch (caughtError) {
       let classified = classifyGoogleApiError(caughtError);
