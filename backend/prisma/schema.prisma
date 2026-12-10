@@ -58,21 +58,48 @@ enum EstadoReserva {
   @@map("estado_reserva")
 }
 
+enum EstadoConexionGoogle {
+  CONECTADA
+  RECONEXION_REQUERIDA
+  DESCONECTADA
+
+  @@map("estado_conexion_google")
+}
+
+enum EstadoSincronizacion {
+  PENDIENTE
+  SINCRONIZADA
+  ERROR
+  RECONEXION_REQUERIDA
+  OMITIDA
+
+  @@map("estado_sincronizacion")
+}
+
+enum AccionSincronizacion {
+  CREAR
+  ACTUALIZAR
+  ELIMINAR
+
+  @@map("accion_sincronizacion")
+}
+
 // ── 2. Tablas del Modelo Relacional ─────────────────────────────────────────
 
 model Usuario {
-  id                String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
-  nombres           String    @db.VarChar(100)
-  apellidos         String    @db.VarChar(100)
-  documento         String    @unique(map: "uq_usuario_documento") @db.VarChar(20)
-  codigoEstudiantil String    @unique(map: "uq_usuario_codigo") @map("codigo_estudiantil") @db.VarChar(20)
-  correo            String    @unique(map: "uq_usuario_correo") @db.VarChar(150)
-  facultad          String    @db.VarChar(120)
-  activo            Boolean   @default(true)
-  creadoEn          DateTime  @default(now()) @map("creado_en") @db.Timestamptz(6)
-  actualizadoEn     DateTime  @default(now()) @map("actualizado_en") @db.Timestamptz(6)
+  id                String          @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  nombres           String          @db.VarChar(100)
+  apellidos         String          @db.VarChar(100)
+  documento         String          @unique(map: "uq_usuario_documento") @db.VarChar(20)
+  codigoEstudiantil String          @unique(map: "uq_usuario_codigo") @map("codigo_estudiantil") @db.VarChar(20)
+  correo            String          @unique(map: "uq_usuario_correo") @db.VarChar(150)
+  facultad          String          @db.VarChar(120)
+  activo            Boolean         @default(true)
+  creadoEn          DateTime        @default(now()) @map("creado_en") @db.Timestamptz(6)
+  actualizadoEn     DateTime        @default(now()) @map("actualizado_en") @db.Timestamptz(6)
 
   reservas          Reserva[]
+  conexionGoogle    ConexionGoogle?
 
   @@index([codigoEstudiantil], map: "idx_usuarios_codigo")
   @@map("usuarios")
@@ -140,10 +167,11 @@ model Reserva {
   creadoEn          DateTime                 @default(now()) @map("creado_en") @db.Timestamptz(6)
   actualizadoEn     DateTime                 @default(now()) @map("actualizado_en") @db.Timestamptz(6)
 
-  usuario           Usuario                  @relation(fields: [usuarioId], references: [id], onDelete: Restrict, map: "fk_reserva_usuario")
-  espacio           EspacioDeportivo         @relation(fields: [espacioId], references: [id], onDelete: Restrict, map: "fk_reserva_espacio")
-  disciplina        DisciplinaDeportiva      @relation(fields: [disciplinaId], references: [id], onDelete: Restrict, map: "fk_reserva_disciplina")
+  usuario           Usuario                   @relation(fields: [usuarioId], references: [id], onDelete: Restrict, map: "fk_reserva_usuario")
+  espacio           EspacioDeportivo          @relation(fields: [espacioId], references: [id], onDelete: Restrict, map: "fk_reserva_espacio")
+  disciplina        DisciplinaDeportiva       @relation(fields: [disciplinaId], references: [id], onDelete: Restrict, map: "fk_reserva_disciplina")
   auditorias        AuditoriaReserva[]
+  sincronizacion    SincronizacionCalendario?
 
   @@index([fechaInicio], map: "idx_reservas_fecha_inicio")
   @@index([estado], map: "idx_reservas_estado")
@@ -166,5 +194,69 @@ model AuditoriaReserva {
 
   @@index([reservaId], map: "idx_auditoria_reserva")
   @@map("auditoria_reservas")
+}
+
+model ConexionGoogle {
+  id                  String                     @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  usuarioId           String                     @unique @map("usuario_id") @db.Uuid
+  googleEmail         String?                    @map("google_email") @db.VarChar(150)
+  calendarioId        String?                    @map("calendario_id") @db.VarChar(255)
+  refreshTokenCifrado Bytes?                     @map("refresh_token_cifrado")
+  claveVersion        Int                        @default(1) @map("clave_version") @db.SmallInt
+  scopesOtorgados     String[]                   @default([]) @map("scopes_otorgados")
+  estado              EstadoConexionGoogle       @default(CONECTADA)
+  conectadoEn         DateTime                   @default(now()) @map("conectado_en") @db.Timestamptz(6)
+  desconectadoEn      DateTime?                  @map("desconectado_en") @db.Timestamptz(6)
+  ultimoError         String?                    @map("ultimo_error") @db.Text
+  creadoEn            DateTime                   @default(now()) @map("creado_en") @db.Timestamptz(6)
+  actualizadoEn       DateTime                   @default(now()) @map("actualizado_en") @db.Timestamptz(6)
+
+  usuario             Usuario                    @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  sincronizaciones    SincronizacionCalendario[]
+
+  @@map("conexiones_google")
+}
+
+model SincronizacionCalendario {
+  id                   String                        @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  reservaId            String                        @unique @map("reserva_id") @db.Uuid
+  conexionId           String                        @map("conexion_id") @db.Uuid
+  googleEventId        String                        @map("google_event_id") @db.VarChar(64)
+  accion               AccionSincronizacion
+  estado               EstadoSincronizacion          @default(PENDIENTE)
+  eventoExiste         Boolean                       @default(false) @map("evento_existe")
+  intentos             Int                           @default(0) @db.SmallInt
+  proximoReintentoEn   DateTime?                     @map("proximo_reintento_en") @db.Timestamptz(6)
+  ultimoIntentoEn      DateTime?                     @map("ultimo_intento_en") @db.Timestamptz(6)
+  sincronizadoEn       DateTime?                     @map("sincronizado_en") @db.Timestamptz(6)
+  ultimoErrorCodigo    String?                       @map("ultimo_error_codigo") @db.VarChar(60)
+  ultimoErrorMensaje   String?                       @map("ultimo_error_mensaje") @db.Text
+  version              Int                           @default(1)
+  creadoEn             DateTime                      @default(now()) @map("creado_en") @db.Timestamptz(6)
+  actualizadoEn        DateTime                      @default(now()) @map("actualizado_en") @db.Timestamptz(6)
+
+  reserva              Reserva                       @relation(fields: [reservaId], references: [id], onDelete: Cascade)
+  conexion             ConexionGoogle                @relation(fields: [conexionId], references: [id], onDelete: Cascade)
+  logs                 SincronizacionCalendarioLog[]
+
+  @@index([conexionId], map: "idx_sync_conexion")
+  @@map("sincronizaciones_calendario")
+}
+
+model SincronizacionCalendarioLog {
+  id               String                   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  sincronizacionId String                   @map("sincronizacion_id") @db.Uuid
+  accion           AccionSincronizacion
+  exitoso          Boolean
+  httpStatus       Int?                     @map("http_status") @db.SmallInt
+  errorCodigo      String?                  @map("error_codigo") @db.VarChar(60)
+  mensaje          String?                  @db.Text
+  duracionMs       Int?                     @map("duracion_ms")
+  creadoEn         DateTime                 @default(now()) @map("creado_en") @db.Timestamptz(6)
+
+  sincronizacion   SincronizacionCalendario @relation(fields: [sincronizacionId], references: [id], onDelete: Cascade)
+
+  @@index([sincronizacionId, creadoEn(sort: Desc)], map: "idx_sync_log_sincronizacion")
+  @@map("sincronizacion_calendario_log")
 }
 

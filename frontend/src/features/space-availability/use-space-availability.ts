@@ -3,7 +3,11 @@ import {
   ApiClient,
   AVAILABILITY_CONNECTION_ERROR_MESSAGE,
 } from '../../shared/api/client';
-import { SpaceDailyAvailabilityData } from './space-availability.types';
+import { GOOGLE_CALENDAR_RESERVATIONS_QUERY_KEY } from '../google-calendar/use-google-calendar';
+import {
+  ReservationSyncDispatchFeedback,
+  SpaceDailyAvailabilityData,
+} from './space-availability.types';
 
 export const SPACE_DAILY_AVAILABILITY_QUERY_KEY = 'space-daily-availability';
 export const SPORTS_SPACES_CATALOG_QUERY_KEY = 'sports-spaces-catalog';
@@ -68,6 +72,7 @@ export class SpaceAvailabilityService {
     mensaje: string;
     fechaInicio: string;
     fechaFin: string;
+    sincronizacion?: ReservationSyncDispatchFeedback;
   }> {
     let apiResponse = await ApiClient.requestJson<{
       success: boolean;
@@ -76,6 +81,7 @@ export class SpaceAvailabilityService {
         mensaje: string;
         fechaInicio: string;
         fechaFin: string;
+        sincronizacion?: ReservationSyncDispatchFeedback;
       };
     }>(RESERVATIONS_ENDPOINT_PATH, {
       method: 'POST',
@@ -87,19 +93,69 @@ export class SpaceAvailabilityService {
   }
 
   /**
+   * Reprograma una reserva activa en PostgreSQL y actualiza el mismo evento en Google Calendar sin duplicarlo (HU-003 CA #3).
+   *
+   * @param {{ reservaId: string; fecha: string; horaInicio: string; duracionMinutos?: number }} reschedulePayload Datos del nuevo horario.
+   * @returns {Promise<{ reprogramada: boolean; reservaId: string; mensaje: string; fechaInicio: string; fechaFin: string; sincronizacion?: ReservationSyncDispatchFeedback }>} Confirmación de reprogramación.
+   */
+  public static async rescheduleSpaceReservation(reschedulePayload: {
+    reservaId: string;
+    fecha: string;
+    horaInicio: string;
+    duracionMinutos?: number;
+  }): Promise<{
+    reprogramada: boolean;
+    reservaId: string;
+    mensaje: string;
+    fechaInicio: string;
+    fechaFin: string;
+    sincronizacion?: ReservationSyncDispatchFeedback;
+  }> {
+    let requestEndpoint = `${RESERVATIONS_ENDPOINT_PATH}/${reschedulePayload.reservaId}/reschedule`;
+
+    let apiResponse = await ApiClient.requestJson<{
+      success: boolean;
+      data: {
+        reprogramada: boolean;
+        reservaId: string;
+        mensaje: string;
+        fechaInicio: string;
+        fechaFin: string;
+        sincronizacion?: ReservationSyncDispatchFeedback;
+      };
+    }>(requestEndpoint, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        fecha: reschedulePayload.fecha,
+        horaInicio: reschedulePayload.horaInicio,
+        duracionMinutos: reschedulePayload.duracionMinutos ?? 60,
+      }),
+      fallbackErrorMessage: AVAILABILITY_CONNECTION_ERROR_MESSAGE,
+    });
+
+    return apiResponse.data;
+  }
+
+  /**
    * Cancela una reserva activa para liberar el espacio deportivo a estado "Disponible".
    *
    * @param {string} reservationId UUID de la reserva a cancelar.
-   * @returns {Promise<{ cancelada: boolean; mensaje: string }>} Confirmación de la cancelación.
+   * @returns {Promise<{ cancelada: boolean; mensaje: string; sincronizacion?: ReservationSyncDispatchFeedback }>} Confirmación de la cancelación.
    */
-  public static async cancelSpaceReservation(
-    reservationId: string
-  ): Promise<{ cancelada: boolean; mensaje: string }> {
+  public static async cancelSpaceReservation(reservationId: string): Promise<{
+    cancelada: boolean;
+    mensaje: string;
+    sincronizacion?: ReservationSyncDispatchFeedback;
+  }> {
     let requestEndpoint = `${RESERVATIONS_ENDPOINT_PATH}/${reservationId}/cancel`;
 
     let apiResponse = await ApiClient.requestJson<{
       success: boolean;
-      data: { cancelada: boolean; mensaje: string };
+      data: {
+        cancelada: boolean;
+        mensaje: string;
+        sincronizacion?: ReservationSyncDispatchFeedback;
+      };
     }>(requestEndpoint, {
       method: 'PATCH',
       fallbackErrorMessage: AVAILABILITY_CONNECTION_ERROR_MESSAGE,
@@ -205,6 +261,45 @@ export function useCreateReservationMutation() {
       queryClientInstance.invalidateQueries({
         queryKey: [SPACE_DETAIL_QUERY_KEY],
       });
+      queryClientInstance.invalidateQueries({
+        queryKey: [GOOGLE_CALENDAR_RESERVATIONS_QUERY_KEY],
+      });
+    },
+  });
+}
+
+/**
+ * Hook de mutación para reprogramar una reserva activa y actualizar su evento en Google Calendar sin duplicados (HU-003 CA #3).
+ *
+ * @returns {ReturnType<typeof useMutation>} Mutación reactiva para reprogramar reserva.
+ */
+export function useRescheduleReservationMutation() {
+  let queryClientInstance = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (reschedulePayload: {
+      reservaId: string;
+      fecha: string;
+      horaInicio: string;
+      duracionMinutos?: number;
+    }) => {
+      return SpaceAvailabilityService.rescheduleSpaceReservation(
+        reschedulePayload
+      );
+    },
+    onSuccess: () => {
+      queryClientInstance.invalidateQueries({
+        queryKey: [SPORTS_SPACES_CATALOG_QUERY_KEY],
+      });
+      queryClientInstance.invalidateQueries({
+        queryKey: [SPACE_DAILY_AVAILABILITY_QUERY_KEY],
+      });
+      queryClientInstance.invalidateQueries({
+        queryKey: [SPACE_DETAIL_QUERY_KEY],
+      });
+      queryClientInstance.invalidateQueries({
+        queryKey: [GOOGLE_CALENDAR_RESERVATIONS_QUERY_KEY],
+      });
     },
   });
 }
@@ -231,6 +326,9 @@ export function useCancelReservationMutation() {
       });
       queryClientInstance.invalidateQueries({
         queryKey: [SPACE_DETAIL_QUERY_KEY],
+      });
+      queryClientInstance.invalidateQueries({
+        queryKey: [GOOGLE_CALENDAR_RESERVATIONS_QUERY_KEY],
       });
     },
   });

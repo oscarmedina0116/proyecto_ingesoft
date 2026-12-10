@@ -239,6 +239,14 @@ Cada método y función del sistema incluye su bloque de documentación especifi
 - **CA #6 (Espacio no encontrado / ID inválido - Excepción):** Si se consulta un ID inexistente o retirado, muestra exactamente:  
   `"El espacio solicitado no existe o fue retirado del sistema."`
 
+### SLICE 3: Sincronización de Citas con Google Calendar (`[REQ-03]` / `[HU-003]` — Incremento 2)
+- **CA #1 (Conexión OAuth 2.0 + PKCE):** Muestra los permisos mínimos solicitados (`calendar.app.created`, `openid`, `email`), cifra el `refresh_token` en reposo con **AES-256-GCM** (`BYTEA` + `clave_version`), crea el calendario secundario **`"UNAL-SPACE"`** (`America/Bogota`) y muestra el estado **`"Conectado"`** con la cuenta vinculada. Ver [ADR-0005](docs/adr/0005-sincronizacion-unidireccional-google-calendar.md).
+- **CA #2 (Cita nueva sincronizada):** Al agendar una cita, el trigger `trg_reservas_encolar_sync` (patrón **Outbox**) y el Worker asíncrono crean el evento en Google Calendar con ID determinista, nombre del espacio, ubicación (`edificio, ubicación`), zona `America/Bogota` y recordatorio emergente de 30 minutos.
+- **CA #3 (Reprogramación sin duplicados):** Al reprogramar una cita activa, actualiza el mismo evento en Google Calendar (`events.patch`) conservando el `google_event_id`.
+- **CA #4 (Cancelación reflejada):** Al cancelar una cita activa, elimina el evento correspondiente en Google Calendar (`events.delete`, ignorando `404`/`410` si ya fue borrado manualmente).
+- **CA #5 (Desconexión segura):** Revoca el token en Google, limpia `refresh_token_cifrado` (`fn_desconectar_google`), muestra **`"No conectado"`** y conserva intactas las citas en UNALSpace.
+- **CA #6 (Alternativa sin conectar cuenta):** Ofrece en toda cita la acción **`"Agregar a mi calendario"`** mediante enlace precargado a Google Calendar (`action=TEMPLATE`) y descarga de archivo universal **`.ics`** (RFC 5545).
+
 ---
 
 ## 7. Referencia de Endpoints de la API REST
@@ -250,9 +258,18 @@ Cada método y función del sistema incluye su bloque de documentación especifi
 | `POST` | `/api/auth/session` | `shared/auth-jwt` | Confirma un correo institucional `@unal.edu.co` y emite un token JWT firmado. |
 | `GET` | `/api/spaces` | `get-sports-spaces` | Lista y filtra el catálogo de espacios deportivos con su estado de disponibilidad en vivo. |
 | `GET` | `/api/spaces/:id` | `get-space-detail` | **REQ-01:** Retorna la ficha técnica completa, imagen, ubicación y estado actual del espacio. |
-| `GET` | `/api/availability/:id` | `check-space-availability` | **REQ-02:** Ejecuta `fn_disponibilidad_espacio(UUID, DATE)` devolviendo las 15 franjas horarias (06:00–21:00). |
-| `POST` | `/api/availability/reservations` | `check-space-availability` | Registra una reserva en PostgreSQL validando la restricción `EXCLUDE USING gist`. |
-| `DELETE` | `/api/availability/reservations/:spaceId` | `check-space-availability` | Cancela reservas activas en la franja consultada para reflejar el paso inmediato a `"Disponible"`. |
+| `GET` | `/api/availability/:spaceId/slots` | `check-space-availability` | **REQ-02:** Ejecuta `fn_disponibilidad_espacio(UUID, DATE)` devolviendo las 15 franjas horarias (06:00–21:00). |
+| `POST` | `/api/availability/reservations` | `check-space-availability` | Registra una reserva en PostgreSQL (`EXCLUDE USING gist`) y despacha sincronización Outbox. |
+| `PATCH` | `/api/availability/reservations/:reservaId/reschedule` | `check-space-availability` | **HU-003 CA #3:** Reprograma una cita activa y actualiza el mismo evento en Google Calendar. |
+| `PATCH` | `/api/availability/reservations/:reservaId/cancel` | `check-space-availability` | **HU-003 CA #4:** Cancela una reserva activa y elimina su evento en Google Calendar. |
+| `GET` | `/api/google-calendar/status` | `google-calendar-sync` | **HU-003 CA #1/#5:** Estado de conexión OAuth (`Conectado`, `No conectado`, `Reconexión requerida`). |
+| `POST` | `/api/google-calendar/oauth/authorize` | `google-calendar-sync` | **HU-003 CA #1:** Inicia autorización incremental OAuth 2.0 con PKCE (`S256`) y `state` firmado. |
+| `GET` | `/api/google-calendar/oauth/callback` | `google-calendar-sync` | **HU-003 CA #1:** Procesa consentimiento/denegación, cifra `refresh_token` y crea calendario `"UNAL-SPACE"`. |
+| `POST` | `/api/google-calendar/disconnect` | `google-calendar-sync` | **HU-003 CA #5:** Revoca token OAuth y desconecta cuenta sin alterar reservas locales. |
+| `GET` | `/api/google-calendar/reservations` | `google-calendar-sync` | **HU-003:** Lista citas del estudiante con estado de sincronización y enlaces de respaldo. |
+| `POST` | `/api/google-calendar/reservations/:reservaId/retry` | `google-calendar-sync` | **HU-003 Error #6:** Reintento manual de sincronización para citas pendientes o con error. |
+| `POST` | `/api/google-calendar/reservations/schedule-all` | `google-calendar-sync` | **T07 (SCRUM-12):** Botón "Agendar todas en Google Calendar": agenda las citas activas y futuras que aún no están sincronizadas. |
+| `GET` | `/api/google-calendar/reservations/:reservaId/ics` | `google-calendar-sync` | **HU-003 CA #6:** Descarga archivo de calendario `.ics` (RFC 5545) sin requerir permisos OAuth. |
 
 ---
 

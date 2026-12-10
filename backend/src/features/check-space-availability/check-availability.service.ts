@@ -11,10 +11,13 @@ import {
   AvailabilityStateCode,
   AvailabilityStateLabel,
   CREATE_SYNC_RESERVATION_SCHEMA,
+  RESCHEDULE_SYNC_RESERVATION_SCHEMA,
+  ReservationSyncDispatchFeedbackDto,
   SpaceAvailabilityItemDto,
   SpaceDailyAvailabilityDto,
 } from './check-availability.dto';
 import { CheckAvailabilityQuery } from './check-availability.query';
+import { GOOGLE_CALENDAR_SERVICE_INSTANCE } from '../google-calendar-sync/google-calendar.service';
 
 export const OPERATING_START_HOUR = 6;
 export const OPERATING_END_HOUR = 21;
@@ -22,23 +25,34 @@ export const MAX_START_HOUR_FOR_BOOKING = 20;
 export const DEFAULT_EVALUATION_HOUR = 12;
 export const UNREGISTERED_AVAILABILITY_SPACE_IDS = new Set<string>();
 
+export type CalendarSyncBestEffortDispatcher = (
+  reservaId: string
+) => Promise<ReservationSyncDispatchFeedbackDto>;
+
 /**
- * Servicio de negocio del Slice `check-space-availability` (Motor de Disponibilidad - REQ-02).
+ * Servicio de negocio del Slice `check-space-availability` (Motor de Disponibilidad - REQ-02 + Integración Outbox HU-003).
  * Calcula en tiempo real si cada espacio deportivo está "Disponible", "Ocupado" o
  * "Disponibilidad no registrada" a partir de PostgreSQL 16+.
  */
 export class CheckAvailabilityService {
   private readonly availabilityQuery: CheckAvailabilityQuery;
+  private readonly calendarSyncDispatcher: CalendarSyncBestEffortDispatcher;
 
   /**
    * Crea una instancia de CheckAvailabilityService.
    *
    * @param {CheckAvailabilityQuery} availabilityQuery Objeto de consulta SQL a PostgreSQL.
+   * @param {CalendarSyncBestEffortDispatcher} [calendarSyncDispatcher] Despachador asíncrono Outbox hacia Google Calendar.
    */
   constructor(
-    availabilityQuery: CheckAvailabilityQuery = new CheckAvailabilityQuery()
+    availabilityQuery: CheckAvailabilityQuery = new CheckAvailabilityQuery(),
+    calendarSyncDispatcher: CalendarSyncBestEffortDispatcher = (reservaId) =>
+      GOOGLE_CALENDAR_SERVICE_INSTANCE.dispatchReservationSyncBestEffort(
+        reservaId
+      )
   ) {
     this.availabilityQuery = availabilityQuery;
+    this.calendarSyncDispatcher = calendarSyncDispatcher;
   }
 
   /**
@@ -277,7 +291,7 @@ export class CheckAvailabilityService {
    *
    * @param {unknown} rawReservationInput Datos de entrada para la creación de la reserva.
    * @param {string} defaultUsuarioId UUID del usuario autenticado por defecto.
-   * @returns {Promise<{ reservaId: string; mensaje: string; fechaInicio: string; fechaFin: string }>} Confirmación de la reserva creada.
+   * @returns {Promise<{ reservaId: string; mensaje: string; fechaInicio: string; fechaFin: string; sincronizacion: ReservationSyncDispatchFeedbackDto }>} Confirmación de la reserva creada y estado Outbox.
    */
   public async createSynchronizationReservation(
     rawReservationInput: unknown,
@@ -287,6 +301,7 @@ export class CheckAvailabilityService {
     mensaje: string;
     fechaInicio: string;
     fechaFin: string;
+    sincronizacion: ReservationSyncDispatchFeedbackDto;
   }> {
     let parsedReservation =
       CREATE_SYNC_RESERVATION_SCHEMA.parse(rawReservationInput);
@@ -393,24 +408,105 @@ export class CheckAvailabilityService {
 
     UNREGISTERED_AVAILABILITY_SPACE_IDS.delete(spaceRecord.id);
 
+    let sincronizacionResult =
+      await this.calendarSyncDispatcher(createdReservaId);
+
     return {
       reservaId: createdReservaId,
       mensaje: `Reserva confirmada para ${spaceRecord.nombre} (${startTimeString.slice(0, 5)} - ${endTimeString.slice(0, 5)}). Estado actualizado a "Ocupado".`,
       fechaInicio: fechaInicioIso,
       fechaFin: fechaFinIso,
+      sincronizacion: sincronizacionResult,
     };
   }
 
   /**
-   * Cancela una reserva activa para liberar el espacio deportivo de inmediato
-   * y reflejar el cambio a estado "Disponible".
+   * Reprograma una reserva activa en PostgreSQL y actualiza el mismo evento en Google Calendar
+   * sin crear duplicados (HU-003 CA #3).
+   *
+   * @param {string} reservationId UUID de la cita activa a reprogramar.
+   * @param {unknown} rawRescheduleInput Nueva fecha, hora de inicio y duración en minutos.
+   * @returns {Promise<{
+   *   reprogramada: boolean;
+   *   reservaId: string;
+   *   mensaje: string;
+   *   fechaInicio: string;
+   *   fechaFin: string;
+   *   sincronizacion: ReservationSyncDispatchFeedbackDto;
+   * }>} Confirmación de reprogramación y estado de sincronización.
+   */
+  public async rescheduleSynchronizationReservation(
+    reservationId: string,
+    rawRescheduleInput: unknown
+  ): Promise<{
+    reprogramada: boolean;
+    reservaId: string;
+    mensaje: string;
+    fechaInicio: string;
+    fechaFin: string;
+    sincronizacion: ReservationSyncDispatchFeedbackDto;
+  }> {
+    let parsedReschedule =
+      RESCHEDULE_SYNC_RESERVATION_SCHEMA.parse(rawRescheduleInput);
+
+    let startHourNumber = Number(parsedReschedule.horaInicio.slice(0, 2));
+    let safeStartHour = Math.min(
+      Math.max(startHourNumber, OPERATING_START_HOUR),
+      MAX_START_HOUR_FOR_BOOKING
+    );
+    let durationHours =
+      parsedReschedule.duracionMinutos === 120 && safeStartHour <= 19 ? 2 : 1;
+    let endHourNumber = safeStartHour + durationHours;
+
+    let startTimeString = `${String(safeStartHour).padStart(2, '0')}:00:00`;
+    let endTimeString = `${String(endHourNumber).padStart(2, '0')}:00:00`;
+
+    let fechaInicioIso = `${parsedReschedule.fecha}T${startTimeString}-05:00`;
+    let fechaFinIso = `${parsedReschedule.fecha}T${endTimeString}-05:00`;
+
+    let wasRescheduled =
+      await this.availabilityQuery.updateReservationScheduleInPostgres(
+        reservationId,
+        fechaInicioIso,
+        fechaFinIso
+      );
+
+    if (!wasRescheduled) {
+      throw new ApplicationError(
+        'La reserva indicada no existe o ya no se encuentra activa para reprogramar.',
+        404,
+        'RESERVATION_NOT_ACTIVE'
+      );
+    }
+
+    let sincronizacionResult = await this.calendarSyncDispatcher(reservationId);
+
+    return {
+      reprogramada: true,
+      reservaId: reservationId,
+      mensaje: `Cita reprogramada exitosamente (${parsedReschedule.fecha} · ${startTimeString.slice(0, 5)} - ${endTimeString.slice(0, 5)}).`,
+      fechaInicio: fechaInicioIso,
+      fechaFin: fechaFinIso,
+      sincronizacion: sincronizacionResult,
+    };
+  }
+
+  /**
+   * Cancela una reserva activa para liberar el espacio deportivo de inmediato,
+   * reflejar el cambio a estado "Disponible" y eliminar el evento de Google Calendar (HU-003 CA #4).
    *
    * @param {string} reservationId UUID de la reserva activa a cancelar.
-   * @returns {Promise<{ cancelada: boolean; mensaje: string }>} Resultado de la cancelación.
+   * @returns {Promise<{
+   *   cancelada: boolean;
+   *   mensaje: string;
+   *   sincronizacion: ReservationSyncDispatchFeedbackDto;
+   * }>} Resultado de la cancelación y sincronización.
    */
-  public async cancelSynchronizationReservation(
-    reservationId: string
-  ): Promise<{ cancelada: boolean; mensaje: string }> {
+  public async cancelSynchronizationReservation(reservationId: string): Promise<{
+    cancelada: boolean;
+    mensaje: string;
+    sincronizacion: ReservationSyncDispatchFeedbackDto;
+  }> {
     let wasReservationCancelled =
       await this.availabilityQuery.cancelReservationInPostgres(
         reservationId,
@@ -425,10 +521,13 @@ export class CheckAvailabilityService {
       );
     }
 
+    let sincronizacionResult = await this.calendarSyncDispatcher(reservationId);
+
     return {
       cancelada: true,
       mensaje:
         'Reserva cancelada exitosamente. El estado del espacio se actualizó inmediatamente a "Disponible".',
+      sincronizacion: sincronizacionResult,
     };
   }
 

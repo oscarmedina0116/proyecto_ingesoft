@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ReservationSyncDispatchFeedbackDto } from '../google-calendar-sync/google-calendar.dto';
 
 /**
  * Estados posibles de disponibilidad según REQ-02 y el diseño detallado (Entregable 1 y 2).
@@ -61,6 +62,19 @@ export const CREATE_SYNC_RESERVATION_SCHEMA = z.object({
   duracionMinutos: z.number().int().min(60).max(120).optional().default(60),
 });
 
+/**
+ * Esquema de validación para reprogramar una reserva activa en PostgreSQL y actualizar el mismo evento en Google Calendar (HU-003 CA #3).
+ */
+export const RESCHEDULE_SYNC_RESERVATION_SCHEMA = z.object({
+  fecha: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'El formato de fecha debe ser YYYY-MM-DD'),
+  horaInicio: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/, 'El formato de horaInicio debe ser HH:MM'),
+  duracionMinutos: z.number().int().min(60).max(120).optional().default(60),
+});
+
 export interface ActiveReservationSummaryDto {
   reservaId: string;
   estado: 'PENDIENTE' | 'CONFIRMADA';
@@ -70,7 +84,13 @@ export interface ActiveReservationSummaryDto {
   horaFinLocal: string;
   deporteNombre: string;
   estudianteNombre: string;
+  googleCalendarTemplateUrl?: string;
+  icsDownloadUrl?: string;
+  estadoSincronizacion?: string | null;
+  textoSincronizacionUi?: string | null;
 }
+
+export type { ReservationSyncDispatchFeedbackDto };
 
 export interface SpaceAvailabilityItemDto {
   espacioId: string;

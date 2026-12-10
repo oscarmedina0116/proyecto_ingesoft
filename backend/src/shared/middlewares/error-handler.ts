@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { ZodError } from 'zod';
 import {
   API_TIMEOUT_MS,
   AVAILABILITY_CONNECTION_ERROR_MESSAGE,
@@ -105,6 +106,18 @@ export class GlobalErrorHandler {
     _nextMiddleware: NextFunction
   ): void {
     if (expressResponse.headersSent) {
+      return;
+    }
+
+    if (caughtError instanceof ZodError) {
+      // [T08 / SCRUM-13] Una entrada inválida (p. ej. un reservaId que no es UUID) es un error del cliente (400),
+      // no una caída de base de datos o red (503). Solo se expone el mensaje de validación, nunca el valor recibido.
+      expressResponse.status(400).json({
+        success: false,
+        errorCode: 'VALIDATION_ERROR',
+        message:
+          caughtError.issues[0]?.message || 'Los datos enviados no son válidos.',
+      });
       return;
     }
 

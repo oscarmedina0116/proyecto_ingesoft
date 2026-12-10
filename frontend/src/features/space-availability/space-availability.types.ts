@@ -1,3 +1,5 @@
+import { ReservationSyncDispatchFeedback } from '../google-calendar/google-calendar.types';
+
 export type AvailabilityStateCode = 'DISPONIBLE' | 'OCUPADO' | 'NO_REGISTRADO';
 
 export type AvailabilityStateLabel =
@@ -14,7 +16,13 @@ export interface ActiveReservationSummary {
   horaFinLocal: string;
   deporteNombre: string;
   estudianteNombre: string;
+  googleCalendarTemplateUrl?: string;
+  icsDownloadUrl?: string;
+  estadoSincronizacion?: string | null;
+  textoSincronizacionUi?: string | null;
 }
+
+export type { ReservationSyncDispatchFeedback };
 
 export interface HourlySlotItem {
   espacioNombre: string;

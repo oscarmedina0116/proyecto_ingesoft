@@ -1,8 +1,10 @@
 import React from 'react';
 import {
   Calendar,
+  CalendarPlus,
   CheckCircle2,
   Clock,
+  Download,
   PlusCircle,
   RefreshCw,
   Trash2,
@@ -69,6 +71,9 @@ export function renderSpaceHourlySlotsGrid({
         duracionMinutos: DEFAULT_SLOT_DURATION_MINUTES,
       });
       showToast(reservationResult.mensaje, 'success');
+      if (reservationResult.sincronizacion?.advertenciaToast) {
+        showToast(reservationResult.sincronizacion.advertenciaToast, 'error');
+      }
     } catch (caughtError) {
       let errorMessage =
         caughtError instanceof Error
@@ -91,6 +96,9 @@ export function renderSpaceHourlySlotsGrid({
       let cancellationResult =
         await cancelReservationMutation.mutateAsync(reservationId);
       showToast(cancellationResult.mensaje, 'success');
+      if (cancellationResult.sincronizacion?.advertenciaToast) {
+        showToast(cancellationResult.sincronizacion.advertenciaToast, 'error');
+      }
     } catch (caughtError) {
       let errorMessage =
         caughtError instanceof Error
@@ -231,20 +239,54 @@ export function renderSpaceHourlySlotsGrid({
                           ({activeReservationItem.estudianteNombre} ·{' '}
                           {activeReservationItem.estado})
                         </span>
+                        {activeReservationItem.textoSincronizacionUi && (
+                          <span className="ml-2 inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-600/20">
+                            {activeReservationItem.textoSincronizacionUi}
+                          </span>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        disabled={cancelReservationMutation.isPending}
-                        onClick={() =>
-                          cancelSelectedReservation(
-                            activeReservationItem.reservaId
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Cancelar reserva</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {activeReservationItem.googleCalendarTemplateUrl && (
+                          <a
+                            href={activeReservationItem.googleCalendarTemplateUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50/70 px-2 py-1 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100"
+                          >
+                            <CalendarPlus
+                              className="h-3.5 w-3.5 text-unal-green"
+                              aria-hidden="true"
+                            />
+                            <span>Agregar a mi calendario</span>
+                          </a>
+                        )}
+                        {activeReservationItem.icsDownloadUrl && (
+                          <a
+                            href={activeReservationItem.icsDownloadUrl}
+                            download
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+                          >
+                            <Download
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>.ics</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          disabled={cancelReservationMutation.isPending}
+                          onClick={() =>
+                            cancelSelectedReservation(
+                              activeReservationItem.reservaId
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Cancelar reserva</span>
+                        </button>
+                      </div>
                     </li>
                   )
                 )}

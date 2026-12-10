@@ -45,6 +45,10 @@ export class CheckAvailabilityController {
       this.createQuickReservation.bind(this)
     );
     this.router.patch(
+      '/reservations/:reservaId/reschedule',
+      this.rescheduleActiveReservation.bind(this)
+    );
+    this.router.patch(
       '/reservations/:reservaId/cancel',
       this.cancelActiveReservation.bind(this)
     );
@@ -201,6 +205,37 @@ export class CheckAvailabilityController {
       expressResponse.status(201).json({
         success: true,
         data: createdReservationResult,
+      });
+    } catch (caughtError) {
+      nextMiddleware(caughtError);
+    }
+  }
+
+  /**
+   * Maneja la petición PATCH `/api/availability/reservations/:reservaId/reschedule` para reprogramar
+   * una cita existente y actualizar el mismo evento en Google Calendar sin duplicados (HU-003 CA #3).
+   *
+   * @param {Request} expressRequest Objeto de petición Express con `reservaId` y nuevo horario.
+   * @param {Response} expressResponse Objeto de respuesta Express.
+   * @param {NextFunction} nextMiddleware Función de manejo de errores.
+   * @returns {Promise<void>} Envía confirmación de la reprogramación y estado de sincronización.
+   */
+  public async rescheduleActiveReservation(
+    expressRequest: Request,
+    expressResponse: Response,
+    nextMiddleware: NextFunction
+  ): Promise<void> {
+    try {
+      let reservationId = String(expressRequest.params.reservaId);
+      let rescheduledResult =
+        await this.availabilityService.rescheduleSynchronizationReservation(
+          reservationId,
+          expressRequest.body
+        );
+
+      expressResponse.status(200).json({
+        success: true,
+        data: rescheduledResult,
       });
     } catch (caughtError) {
       nextMiddleware(caughtError);

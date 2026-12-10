@@ -9,7 +9,7 @@ backend/dist/
 frontend/dist/
 *.tsbuildinfo
 
-# Variables de entorno locales (se incluye .env.example como plantilla)
+# Variables de entorno locales (se incluye backend/.env.example como plantilla)
 .env
 .env.local
 .env.*.local
@@ -28,3 +28,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Secretos: Enlazamiento con el API de Google Cloud (Google Calendar OAuth 2.0)
+credentials.json
+backend/credentials.json
+client_secret*.json
+**/client_secret*.json

@@ -489,6 +489,289 @@ FROM cruce c ORDER BY c.deporte, c.total_reservas DESC, c.franja_inicio;
 
 
 -- ============================================================================
+-- SECCION 6: SINCRONIZACION CON GOOGLE CALENDAR (REQ-03 / HU-003 / 06_google_calendar_sync.sql)
+-- ============================================================================
+
+CREATE TYPE estado_conexion_google AS ENUM (
+    'CONECTADA',
+    'RECONEXION_REQUERIDA',
+    'DESCONECTADA'
+);
+
+CREATE TYPE estado_sincronizacion AS ENUM (
+    'PENDIENTE',
+    'SINCRONIZADA',
+    'ERROR',
+    'RECONEXION_REQUERIDA',
+    'OMITIDA'
+);
+
+CREATE TYPE accion_sincronizacion AS ENUM (
+    'CREAR',
+    'ACTUALIZAR',
+    'ELIMINAR'
+);
+
+CREATE OR REPLACE FUNCTION fn_sync_actualizado_en()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.actualizado_en := NOW();
+    RETURN NEW;
+END;
+$$;
+
+CREATE TABLE conexiones_google (
+    id                    UUID                    PRIMARY KEY DEFAULT uuid_generate_v4(),
+    usuario_id            UUID                    NOT NULL UNIQUE
+                              REFERENCES usuarios (id) ON DELETE CASCADE,
+    google_email          VARCHAR(150),
+    calendario_id         VARCHAR(255),
+    refresh_token_cifrado BYTEA,
+    clave_version         SMALLINT                NOT NULL DEFAULT 1,
+    scopes_otorgados      TEXT[]                  NOT NULL DEFAULT '{}',
+    estado                estado_conexion_google  NOT NULL DEFAULT 'CONECTADA',
+    conectado_en          TIMESTAMPTZ             NOT NULL DEFAULT NOW(),
+    desconectado_en       TIMESTAMPTZ,
+    ultimo_error          TEXT,
+    creado_en             TIMESTAMPTZ             NOT NULL DEFAULT NOW(),
+    actualizado_en        TIMESTAMPTZ             NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT ck_conexion_activa_completa
+        CHECK (estado <> 'CONECTADA'
+               OR (refresh_token_cifrado IS NOT NULL AND calendario_id IS NOT NULL)),
+
+    CONSTRAINT ck_conexion_desconectada_sin_token
+        CHECK (estado <> 'DESCONECTADA' OR refresh_token_cifrado IS NULL)
+);
+
+CREATE TRIGGER trg_conexiones_google_actualizado
+    BEFORE UPDATE ON conexiones_google
+    FOR EACH ROW EXECUTE FUNCTION fn_sync_actualizado_en();
+
+CREATE TABLE sincronizaciones_calendario (
+    id                    UUID                   PRIMARY KEY DEFAULT uuid_generate_v4(),
+    reserva_id            UUID                   NOT NULL UNIQUE
+                              REFERENCES reservas (id) ON DELETE CASCADE,
+    conexion_id           UUID                   NOT NULL
+                              REFERENCES conexiones_google (id) ON DELETE CASCADE,
+    google_event_id       VARCHAR(64)            NOT NULL,
+    accion                accion_sincronizacion  NOT NULL,
+    estado                estado_sincronizacion  NOT NULL DEFAULT 'PENDIENTE',
+    evento_existe         BOOLEAN                NOT NULL DEFAULT FALSE,
+    intentos              SMALLINT               NOT NULL DEFAULT 0,
+    proximo_reintento_en  TIMESTAMPTZ,
+    ultimo_intento_en     TIMESTAMPTZ,
+    sincronizado_en       TIMESTAMPTZ,
+    ultimo_error_codigo   VARCHAR(60),
+    ultimo_error_mensaje  TEXT,
+    version               INT                    NOT NULL DEFAULT 1,
+    creado_en             TIMESTAMPTZ            NOT NULL DEFAULT NOW(),
+    actualizado_en        TIMESTAMPTZ            NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT ck_sync_event_id_formato
+        CHECK (google_event_id ~ '^[a-v0-9]{5,64}$'),
+    CONSTRAINT ck_sync_intentos
+        CHECK (intentos >= 0),
+    CONSTRAINT ck_sync_pendiente_con_reintento
+        CHECK (estado <> 'PENDIENTE' OR proximo_reintento_en IS NOT NULL)
+);
+
+CREATE INDEX idx_sync_pendientes
+    ON sincronizaciones_calendario (proximo_reintento_en)
+    WHERE estado = 'PENDIENTE';
+
+CREATE INDEX idx_sync_conexion
+    ON sincronizaciones_calendario (conexion_id);
+
+CREATE TRIGGER trg_sync_actualizado
+    BEFORE UPDATE ON sincronizaciones_calendario
+    FOR EACH ROW EXECUTE FUNCTION fn_sync_actualizado_en();
+
+CREATE TABLE sincronizacion_calendario_log (
+    id                UUID                   PRIMARY KEY DEFAULT uuid_generate_v4(),
+    sincronizacion_id UUID                   NOT NULL
+                          REFERENCES sincronizaciones_calendario (id) ON DELETE CASCADE,
+    accion            accion_sincronizacion  NOT NULL,
+    exitoso           BOOLEAN                NOT NULL,
+    http_status       SMALLINT,
+    error_codigo      VARCHAR(60),
+    mensaje           TEXT,
+    duracion_ms       INT,
+    creado_en         TIMESTAMPTZ            NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT ck_log_duracion CHECK (duracion_ms IS NULL OR duracion_ms >= 0)
+);
+
+CREATE INDEX idx_sync_log_sincronizacion
+    ON sincronizacion_calendario_log (sincronizacion_id, creado_en DESC);
+
+CREATE OR REPLACE FUNCTION fn_encolar_sync_calendario()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    v_conexion_id UUID;
+    v_accion      accion_sincronizacion;
+BEGIN
+    SELECT c.id INTO v_conexion_id
+    FROM conexiones_google c
+    WHERE c.usuario_id = NEW.usuario_id
+      AND c.estado = 'CONECTADA';
+
+    IF v_conexion_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.estado IN ('PENDIENTE', 'CONFIRMADA') THEN
+            v_accion := 'CREAR';
+        END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NEW.estado = 'CANCELADA' AND OLD.estado IS DISTINCT FROM 'CANCELADA' THEN
+            v_accion := 'ELIMINAR';
+        ELSIF NEW.estado IN ('PENDIENTE', 'CONFIRMADA')
+              AND (NEW.fecha_inicio IS DISTINCT FROM OLD.fecha_inicio
+                   OR NEW.fecha_fin    IS DISTINCT FROM OLD.fecha_fin
+                   OR NEW.espacio_id   IS DISTINCT FROM OLD.espacio_id) THEN
+            v_accion := 'ACTUALIZAR';
+        END IF;
+    END IF;
+
+    IF v_accion IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_accion = 'ELIMINAR'
+       AND NOT EXISTS (SELECT 1 FROM sincronizaciones_calendario s
+                       WHERE s.reserva_id = NEW.id) THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO sincronizaciones_calendario
+        (reserva_id, conexion_id, google_event_id, accion, estado, proximo_reintento_en)
+    VALUES
+        (NEW.id, v_conexion_id, replace(NEW.id::text, '-', ''), v_accion,
+         'PENDIENTE'::estado_sincronizacion, NOW())
+    ON CONFLICT (reserva_id) DO UPDATE SET
+        conexion_id          = EXCLUDED.conexion_id,
+        accion               = CASE
+                                   WHEN EXCLUDED.accion = 'ELIMINAR'
+                                        THEN 'ELIMINAR'::accion_sincronizacion
+                                   WHEN sincronizaciones_calendario.evento_existe
+                                        THEN 'ACTUALIZAR'::accion_sincronizacion
+                                   ELSE 'CREAR'::accion_sincronizacion
+                               END,
+        estado               = 'PENDIENTE',
+        intentos             = 0,
+        proximo_reintento_en = NOW(),
+        ultimo_error_codigo  = NULL,
+        ultimo_error_mensaje = NULL,
+        version              = sincronizaciones_calendario.version + 1;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trg_reservas_encolar_sync
+    AFTER INSERT OR UPDATE ON reservas
+    FOR EACH ROW EXECUTE FUNCTION fn_encolar_sync_calendario();
+
+CREATE OR REPLACE FUNCTION fn_desconectar_google(p_usuario_id UUID)
+RETURNS VOID LANGUAGE plpgsql AS $$
+DECLARE
+    v_conexion_id UUID;
+BEGIN
+    UPDATE conexiones_google
+       SET estado                = 'DESCONECTADA',
+           refresh_token_cifrado = NULL,
+           desconectado_en       = NOW()
+     WHERE usuario_id = p_usuario_id
+    RETURNING id INTO v_conexion_id;
+
+    IF v_conexion_id IS NULL THEN
+        RETURN;
+    END IF;
+
+    UPDATE sincronizaciones_calendario
+       SET estado               = 'OMITIDA',
+           proximo_reintento_en = NULL
+     WHERE conexion_id = v_conexion_id
+       AND estado IN ('PENDIENTE', 'ERROR', 'RECONEXION_REQUERIDA');
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION fn_resincronizar_citas(p_usuario_id UUID)
+RETURNS INT LANGUAGE plpgsql AS $$
+DECLARE
+    v_filas INT;
+BEGIN
+    INSERT INTO sincronizaciones_calendario
+        (reserva_id, conexion_id, google_event_id, accion, estado, proximo_reintento_en)
+    SELECT r.id, c.id, replace(r.id::text, '-', ''),
+           'CREAR'::accion_sincronizacion, 'PENDIENTE'::estado_sincronizacion, NOW()
+    FROM reservas r
+    JOIN conexiones_google c
+      ON c.usuario_id = r.usuario_id
+     AND c.estado = 'CONECTADA'
+    WHERE r.usuario_id = p_usuario_id
+      AND r.estado IN ('PENDIENTE', 'CONFIRMADA')
+      AND r.fecha_fin > NOW()
+    ON CONFLICT (reserva_id) DO UPDATE SET
+        conexion_id          = EXCLUDED.conexion_id,
+        accion               = CASE
+                                   WHEN sincronizaciones_calendario.evento_existe
+                                        THEN 'ACTUALIZAR'::accion_sincronizacion
+                                   ELSE 'CREAR'::accion_sincronizacion
+                               END,
+        estado               = 'PENDIENTE',
+        intentos             = 0,
+        proximo_reintento_en = NOW(),
+        ultimo_error_codigo  = NULL,
+        ultimo_error_mensaje = NULL,
+        version              = sincronizaciones_calendario.version + 1
+    WHERE sincronizaciones_calendario.estado <> 'SINCRONIZADA';
+
+    GET DIAGNOSTICS v_filas = ROW_COUNT;
+    RETURN v_filas;
+END;
+$$;
+
+CREATE OR REPLACE VIEW v_sincronizacion_citas AS
+SELECT
+    s.id                      AS sincronizacion_id,
+    r.id                      AS reserva_id,
+    r.usuario_id,
+    s.conexion_id,
+    s.google_event_id,
+    s.accion,
+    s.estado                  AS estado_sincronizacion,
+    s.evento_existe,
+    s.intentos,
+    s.proximo_reintento_en,
+    s.version,
+    CASE s.estado
+        WHEN 'SINCRONIZADA'         THEN 'Sincronizada'
+        WHEN 'PENDIENTE'            THEN 'Sincronización pendiente'
+        WHEN 'ERROR'                THEN 'No sincronizada con Google Calendar'
+        WHEN 'RECONEXION_REQUERIDA' THEN 'Reconexión requerida'
+        WHEN 'OMITIDA'              THEN 'No sincronizada (cuenta desconectada)'
+    END                       AS texto_ui,
+    'Cita UNAL-SPACE: ' || e.nombre                         AS titulo_evento,
+    concat_ws(', ', e.edificio, e.ubicacion)                AS ubicacion_evento,
+    r.fecha_inicio            AS inicio_evento,
+    r.fecha_fin               AS fin_evento,
+    'America/Bogota'          AS zona_horaria,
+    r.estado                  AS estado_reserva,
+    e.codigo_interno          AS espacio_codigo,
+    dd.nombre                 AS disciplina_nombre,
+    s.ultimo_error_codigo,
+    s.ultimo_error_mensaje,
+    s.sincronizado_en
+FROM reservas r
+JOIN espacios_deportivos e ON e.id = r.espacio_id
+JOIN disciplinas_deportivas dd ON dd.id = r.disciplina_id
+LEFT JOIN sincronizaciones_calendario s ON s.reserva_id = r.id;
+
+
+-- ============================================================================
 -- SCRIPT DE RESET (descomentar para borrar todo y re-crear)
 -- ============================================================================
 -- DROP VIEW IF EXISTS v_ocupacion_franjas_por_deporte CASCADE;

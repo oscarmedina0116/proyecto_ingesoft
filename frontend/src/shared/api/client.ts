@@ -28,6 +28,21 @@ export const OCCUPIED_STATUS_TEXT = 'Ocupado';
 
 export const UNREGISTERED_AVAILABILITY_TEXT = 'Disponibilidad no registrada';
 
+export const GOOGLE_CONNECTED_STATUS_TEXT = 'Conectado';
+
+export const GOOGLE_DISCONNECTED_STATUS_TEXT = 'No conectado';
+
+export const GOOGLE_RECONNECT_REQUIRED_STATUS_TEXT = 'Reconexión requerida';
+
+export const GOOGLE_PERMISSION_DENIED_MESSAGE =
+  'No se conectó tu Google Calendar porque no autorizaste el acceso. Tus citas siguen guardadas en UNAL-SPACE.';
+
+export const GOOGLE_RECONNECT_REQUIRED_MESSAGE =
+  'Tu conexión con Google Calendar ya no es válida. Vuelve a conectar tu cuenta para seguir sincronizando tus citas.';
+
+export const GOOGLE_SYNC_CONNECTION_ERROR_MESSAGE =
+  'Error de conexión. No se pudo sincronizar tu cita con Google Calendar. Revisa tu conexión a internet; reintentaremos automáticamente.';
+
 export const STORAGE_TOKEN_KEY = 'UNAL_SPACE_JWT_TOKEN';
 
 export const DEFAULT_HTTP_ERROR_STATUS = 503;

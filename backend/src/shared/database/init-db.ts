@@ -8,6 +8,8 @@ dotenv.config();
 export const DEFAULT_DATABASE_NAME = 'unal_space';
 export const ADMIN_DATABASE_PATH = '/postgres';
 export const MASTER_SQL_RELATIVE_PATH = '../../../../database/DB-UnalSpace.sql';
+export const GOOGLE_CALENDAR_MIGRATION_RELATIVE_PATH =
+  '../../../../database/06_google_calendar_sync.sql';
 
 /**
  * Clase utilitaria para verificar e inicializar el esquema nativo de PostgreSQL 16+
@@ -76,6 +78,33 @@ export class DatabaseInitializer {
         if (fs.existsSync(sqlScriptPath)) {
           let sqlScriptContent = fs.readFileSync(sqlScriptPath, 'utf-8');
           await applicationPostgresClient.query(sqlScriptContent);
+        }
+      } else {
+        let checkGoogleCalendarTableResult =
+          await applicationPostgresClient.query(`
+          SELECT EXISTS (
+            SELECT FROM information_schema.tables
+            WHERE table_schema = 'public'
+              AND table_name = 'conexiones_google'
+          ) AS google_table_exists;
+        `);
+
+        let isGoogleSyncInitialized = Boolean(
+          checkGoogleCalendarTableResult.rows[0]?.google_table_exists
+        );
+
+        if (!isGoogleSyncInitialized) {
+          let googleMigrationPath = path.resolve(
+            __dirname,
+            GOOGLE_CALENDAR_MIGRATION_RELATIVE_PATH
+          );
+          if (fs.existsSync(googleMigrationPath)) {
+            let googleMigrationSql = fs.readFileSync(
+              googleMigrationPath,
+              'utf-8'
+            );
+            await applicationPostgresClient.query(googleMigrationSql);
+          }
         }
       }
 

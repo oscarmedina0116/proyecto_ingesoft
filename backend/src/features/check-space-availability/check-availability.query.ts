@@ -3,6 +3,7 @@ import {
   AVAILABLE_STATUS_TEXT,
   OCCUPIED_STATUS_TEXT,
 } from '../../shared/constants/app-constants';
+import { GoogleCalendarLinksHelper } from '../google-calendar-sync/google-calendar-links.helper';
 import {
   ActiveReservationSummaryDto,
   HourlySlotDto,
@@ -11,6 +12,9 @@ import {
 interface RawActiveReservationRow {
   reserva_id: string;
   espacio_id: string;
+  espacio_nombre?: string;
+  espacio_codigo?: string;
+  ubicacion_texto?: string;
   estado: 'PENDIENTE' | 'CONFIRMADA';
   fecha_inicio: Date;
   fecha_fin: Date;
@@ -18,6 +22,8 @@ interface RawActiveReservationRow {
   hora_fin_local: string;
   deporte_nombre: string;
   estudiante_nombre: string;
+  estado_sincronizacion?: string | null;
+  texto_sincronizacion_ui?: string | null;
 }
 
 interface RawFnDisponibilidadRow {
@@ -202,16 +208,23 @@ export class CheckAvailabilityQuery {
       SELECT
         r.id::text AS reserva_id,
         r.espacio_id::text AS espacio_id,
+        e.nombre AS espacio_nombre,
+        e.codigo_interno AS espacio_codigo,
+        concat_ws(', ', e.edificio, e.ubicacion) AS ubicacion_texto,
         r.estado::text AS estado,
         r.fecha_inicio,
         r.fecha_fin,
         to_char(r.fecha_inicio AT TIME ZONE 'America/Bogota', 'HH24:MI') AS hora_inicio_local,
         to_char(r.fecha_fin AT TIME ZONE 'America/Bogota', 'HH24:MI') AS hora_fin_local,
         dd.nombre AS deporte_nombre,
-        (u.nombres || ' ' || u.apellidos) AS estudiante_nombre
+        (u.nombres || ' ' || u.apellidos) AS estudiante_nombre,
+        v.estado_sincronizacion::text AS estado_sincronizacion,
+        v.texto_ui AS texto_sincronizacion_ui
       FROM reservas r
+      JOIN espacios_deportivos e ON e.id = r.espacio_id
       JOIN disciplinas_deportivas dd ON dd.id = r.disciplina_id
       JOIN usuarios u ON u.id = r.usuario_id
+      LEFT JOIN v_sincronizacion_citas v ON v.reserva_id = r.id
       WHERE r.espacio_id = $1::uuid
         AND r.estado IN ('PENDIENTE', 'CONFIRMADA')
         AND (r.fecha_inicio AT TIME ZONE 'America/Bogota')::date = $2::date
@@ -221,16 +234,36 @@ export class CheckAvailabilityQuery {
       targetDate
     );
 
-    return reservationRows.map((reservationRow) => ({
-      reservaId: reservationRow.reserva_id,
-      estado: reservationRow.estado,
-      fechaInicio: new Date(reservationRow.fecha_inicio).toISOString(),
-      fechaFin: new Date(reservationRow.fecha_fin).toISOString(),
-      horaInicioLocal: reservationRow.hora_inicio_local,
-      horaFinLocal: reservationRow.hora_fin_local,
-      deporteNombre: reservationRow.deporte_nombre,
-      estudianteNombre: reservationRow.estudiante_nombre,
-    }));
+    return reservationRows.map((reservationRow) => {
+      let startDateObject = new Date(reservationRow.fecha_inicio);
+      let endDateObject = new Date(reservationRow.fecha_fin);
+
+      return {
+        reservaId: reservationRow.reserva_id,
+        estado: reservationRow.estado,
+        fechaInicio: startDateObject.toISOString(),
+        fechaFin: endDateObject.toISOString(),
+        horaInicioLocal: reservationRow.hora_inicio_local,
+        horaFinLocal: reservationRow.hora_fin_local,
+        deporteNombre: reservationRow.deporte_nombre,
+        estudianteNombre: reservationRow.estudiante_nombre,
+        googleCalendarTemplateUrl:
+          GoogleCalendarLinksHelper.buildGoogleCalendarTemplateUrl({
+            reservaId: reservationRow.reserva_id,
+            espacioNombre:
+              reservationRow.espacio_nombre || 'Espacio Deportivo UNAL',
+            espacioCodigo: reservationRow.espacio_codigo,
+            ubicacionTexto:
+              reservationRow.ubicacion_texto || 'Campus UNAL Sede Bogotá',
+            disciplinaNombre: reservationRow.deporte_nombre,
+            fechaInicio: startDateObject,
+            fechaFin: endDateObject,
+          }),
+        icsDownloadUrl: `/api/google-calendar/reservations/${reservationRow.reserva_id}/ics`,
+        estadoSincronizacion: reservationRow.estado_sincronizacion ?? null,
+        textoSincronizacionUi: reservationRow.texto_sincronizacion_ui ?? null,
+      };
+    });
   }
 
   /**
@@ -265,6 +298,37 @@ export class CheckAvailabilityQuery {
     );
 
     return insertedRows[0].id;
+  }
+
+  /**
+   * Reprograma el horario de una reserva activa en PostgreSQL (HU-003 CA #3), validando automáticamente
+   * restricciones horarias (`fn_validar_reserva`), anti-solapamiento GiST (`EXCLUDE USING gist`)
+   * y disparando el trigger `trg_reservas_encolar_sync` con el mismo `google_event_id` sin duplicados.
+   *
+   * @param {string} reservationId UUID de la reserva activa a reprogramar.
+   * @param {string} fechaInicioIso Nueva fecha/hora de inicio en formato ISO-8601 (`America/Bogota`).
+   * @param {string} fechaFinIso Nueva fecha/hora de fin en formato ISO-8601 (`America/Bogota`).
+   * @returns {Promise<boolean>} `true` si la reserva activa fue reprogramada en PostgreSQL.
+   */
+  public async updateReservationScheduleInPostgres(
+    reservationId: string,
+    fechaInicioIso: string,
+    fechaFinIso: string
+  ): Promise<boolean> {
+    let updatedRowsCount = await prisma.$executeRawUnsafe(
+      `
+      UPDATE reservas
+      SET fecha_inicio = $2::timestamptz,
+          fecha_fin = $3::timestamptz
+      WHERE id = $1::uuid
+        AND estado IN ('PENDIENTE', 'CONFIRMADA');
+      `,
+      reservationId,
+      fechaInicioIso,
+      fechaFinIso
+    );
+
+    return updatedRowsCount > 0;
   }
 
   /**

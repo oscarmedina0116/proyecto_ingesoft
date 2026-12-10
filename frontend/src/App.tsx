@@ -1,8 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Mail, UserCheck } from 'lucide-react';
 import { ApiClient } from './shared/api/client';
 import { ToastProvider, useToast } from './shared/components/Toast';
 import { SpaceCatalogView } from './features/space-catalog/SpaceCatalogView';
+import { GoogleCalendarPanel } from './features/google-calendar/GoogleCalendarPanel';
+import {
+  GOOGLE_CALENDAR_RESERVATIONS_QUERY_KEY,
+  GOOGLE_CALENDAR_STATUS_QUERY_KEY,
+} from './features/google-calendar/use-google-calendar';
 
 interface InstitutionalStudent {
   usuarioId: string;
@@ -26,6 +32,7 @@ export const INVALID_EMAIL_FALLBACK_MESSAGE =
  */
 function renderInstitutionalHeader(): React.JSX.Element {
   let { showToast } = useToast();
+  let queryClientInstance = useQueryClient();
   let [activeStudent, setActiveStudent] =
     useState<InstitutionalStudent | null>(null);
   let [availableStudentsList, setAvailableStudentsList] = useState<
@@ -76,6 +83,12 @@ function renderInstitutionalHeader(): React.JSX.Element {
       setActiveStudent(authResponse.data.activeUser);
       ApiClient.setAuthToken(authResponse.data.token);
       setEmailInputText('');
+      queryClientInstance.invalidateQueries({
+        queryKey: [GOOGLE_CALENDAR_STATUS_QUERY_KEY],
+      });
+      queryClientInstance.invalidateQueries({
+        queryKey: [GOOGLE_CALENDAR_RESERVATIONS_QUERY_KEY],
+      });
       showToast(
         `¡Hola, ${authResponse.data.activeUser.nombres}! Correo institucional confirmado (${authResponse.data.activeUser.correo}).`,
         'success'
@@ -210,6 +223,7 @@ export function renderApp(): React.JSX.Element {
         <InstitutionalHeader />
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+          <GoogleCalendarPanel />
           <SpaceCatalogView />
         </main>
 

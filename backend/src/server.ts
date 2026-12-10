@@ -15,6 +15,8 @@ import { INSTITUTIONAL_EMAIL_REGEX } from './shared/constants/app-constants';
 import { GetSportsSpacesController } from './features/get-sports-spaces/get-sports-spaces.controller';
 import { GetSpaceDetailController } from './features/get-space-detail/get-space-detail.controller';
 import { CheckAvailabilityController } from './features/check-space-availability/check-availability.controller';
+import { GoogleCalendarController } from './features/google-calendar-sync/google-calendar.controller';
+import { GOOGLE_CALENDAR_SERVICE_INSTANCE } from './features/google-calendar-sync/google-calendar.service';
 
 dotenv.config();
 
@@ -362,10 +364,11 @@ export class UnalSpaceServer {
   }
 
   /**
-   * Registra los 3 Vertical Slices autónomos del backend:
+   * Registra los 4 Vertical Slices autónomos del backend:
    * - `get-sports-spaces` (Catálogo de espacios deportivos con estado de disponibilidad)
    * - `get-space-detail` (SLICE REQ-01: Detalle y ubicación de espacios)
-   * - `check-space-availability` (SLICE REQ-02: Disponibilidad en tiempo real y sincronización)
+   * - `check-space-availability` (SLICE REQ-02: Disponibilidad en tiempo real, agendamiento y reprogramación)
+   * - `google-calendar-sync` (SLICE REQ-03 / HU-003: OAuth 2.0 + PKCE, Outbox Google Calendar API v3 e .ics)
    *
    * @returns {void}
    */
@@ -373,13 +376,14 @@ export class UnalSpaceServer {
     let getSportsSpacesController = new GetSportsSpacesController();
     let getSpaceDetailController = new GetSpaceDetailController();
     let checkAvailabilityController = new CheckAvailabilityController();
+    let googleCalendarController = new GoogleCalendarController();
 
     this.app.get(
       '/api/health',
       (_expressRequest: Request, expressResponse: Response) => {
         expressResponse.status(200).json({
           status: 'ok',
-          service: 'UNALSpace Backend MVP - Incremento 1',
+          service: 'UNALSpace Backend MVP - Incremento 2 (Google Calendar Sync)',
           architecture: 'Vertical Slice Architecture (VSA)',
           database: 'PostgreSQL 16+',
           timezone: 'America/Bogota',
@@ -399,6 +403,8 @@ export class UnalSpaceServer {
       JwtAuthMiddleware.authenticateRequest,
       checkAvailabilityController.router
     );
+
+    this.app.use('/api/google-calendar', googleCalendarController.router);
   }
 
   /**
@@ -432,6 +438,8 @@ export class UnalSpaceServer {
           : databaseInitError
       );
     }
+
+    GOOGLE_CALENDAR_SERVICE_INSTANCE.startBackgroundOutboxWorker();
 
     this.app.listen(this.port, () => {
       console.log(
