@@ -3,9 +3,9 @@ import path from 'path';
 import jwt from 'jsonwebtoken';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  DEFAULT_JWT_SECRET,
   DEFAULT_STUDENT_PAYLOAD,
   JWT_TOKEN_ISSUER,
+  resolveJwtSecret,
 } from '../../shared/middlewares/auth-jwt';
 import { sanitizeGoogleErrorMessage } from './google-calendar.gateway';
 import { GoogleCalendarLinksHelper } from './google-calendar-links.helper';
@@ -30,7 +30,8 @@ import {
 describe('[T08 / SCRUM-13] Seguridad — sincronización y agendamiento en Google Calendar', () => {
   const RESERVA_DE_A = '20000000-0000-4000-8000-00000000000a';
   const RESERVA_DE_B = '20000000-0000-4000-8000-00000000000b';
-  const SIGNING_SECRET = process.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  // Mismo secreto que usa el servidor (JWT_SECRET o, en pruebas, el aleatorio del proceso).
+  const SIGNING_SECRET = resolveJwtSecret();
   const CALLBACK_PATH = '/api/google-calendar/oauth/callback';
 
   let harness: CalendarIntegrationHarness;
@@ -420,7 +421,10 @@ describe('[T08 / SCRUM-13] Seguridad — sincronización y agendamiento en Googl
 
     it('los errores internos no exponen stack traces ni detalles técnicos fuera de desarrollo', async () => {
       let previousNodeEnv = process.env.NODE_ENV;
+      let previousJwtSecret = process.env.JWT_SECRET;
       process.env.NODE_ENV = 'production';
+      // En producción el servidor exige un JWT_SECRET propio (ver resolveJwtSecret).
+      process.env.JWT_SECRET = 'secreto-de-prueba-'.padEnd(48, 'x');
       harness.query.findConnectionByUserId.mockRejectedValueOnce(
         new Error('connect ECONNREFUSED 10.0.0.5:5432 password=supersecreta')
       );
@@ -437,6 +441,11 @@ describe('[T08 / SCRUM-13] Seguridad — sincronización y agendamiento en Googl
         expect(rawBody).not.toMatch(/at .*\.ts:\d+/);
       } finally {
         process.env.NODE_ENV = previousNodeEnv;
+        if (previousJwtSecret === undefined) {
+          delete process.env.JWT_SECRET;
+        } else {
+          process.env.JWT_SECRET = previousJwtSecret;
+        }
       }
     });
   });
