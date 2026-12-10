@@ -289,16 +289,34 @@ docker compose up -d
 
 > **Inicialización automática:** Al arrancar el backend, `DatabaseInitializer` verifica automáticamente si la base de datos `unal_space` existe en `localhost:5432` y ejecuta `database/DB-UnalSpace.sql` junto con datos semilla del día hábil actual si aún no ha sido creada.
 
-### Paso 2: Instalar y Ejecutar el Backend (Puerto `3001`)
+### Paso 2: Configurar `backend/.env`
 ```bash
 cd backend
 cp .env.example .env
+```
+
+Llena estas variables antes de arrancar:
+
+| Variable | De dónde sale |
+| --- | --- |
+| `JWT_SECRET` | Genérala con `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
+| `TOKEN_ENCRYPTION_KEY` | Genérala con `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
+| `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` | Cliente `unal-space-web-dev` del proyecto `unal-space-dev` en Google Cloud. El secret se pide por interno |
+| `GOOGLE_REDIRECT_URI` | Déjala como viene: `http://localhost:3001/api/google-calendar/oauth/callback` |
+
+> **Si dejas `JWT_SECRET` o `TOKEN_ENCRYPTION_KEY` vacíos**, fuera de producción el backend usa valores aleatorios: cada vez que lo reinicies se cierran las sesiones y toca reconectar Google Calendar. En producción no arranca sin ellos. Los valores que alguna vez estuvieron publicados en el repo se rechazan.
+
+La configuración de Google Cloud y sus capturas están en [`docs/google-cloud/`](docs/google-cloud/README.md). Para conectar Google Calendar hay que entrar con una cuenta registrada como usuario de prueba.
+
+### Paso 3: Instalar y Ejecutar el Backend (Puerto `3001`)
+```bash
+cd backend
 npm install
 npx prisma generate
 npm run dev
 ```
 
-### Paso 3: Instalar y Ejecutar el Frontend (Puerto `5173`)
+### Paso 4: Instalar y Ejecutar el Frontend (Puerto `5173`)
 En una nueva terminal:
 ```bash
 cd frontend
@@ -308,11 +326,13 @@ npm run dev
 
 Abre en el navegador: **`http://localhost:5173`**
 
+Para preparar la demo con Google Calendar sigue el guion de [`docs/demo/SCRUM-15-demo-cuentas-de-prueba.md`](docs/demo/SCRUM-15-demo-cuentas-de-prueba.md).
+
 ---
 
 ## 9. Pruebas Automatizadas
 
-Para ejecutar la suite de pruebas unitarias de los Vertical Slices (`REQ-01`, `REQ-02` y autenticación institucional JWT `@unal.edu.co`):
+Para ejecutar las pruebas del backend: los Vertical Slices de `REQ-01` y `REQ-02`, la autenticación JWT `@unal.edu.co` y, de `REQ-03`, las pruebas unitarias, de integración y de seguridad de Google Calendar, el cifrado de tokens y la validación de respuestas de Google:
 
 ```bash
 cd backend
