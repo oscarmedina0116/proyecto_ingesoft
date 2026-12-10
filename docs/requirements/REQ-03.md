@@ -30,7 +30,9 @@
 ## 2. Context — A Requirement Rarely Stands Alone
 
 **Business Rule(s)**
-> N/A — none identified. (La regla "UNAL-SPACE es la fuente de verdad" es una decisión de diseño, documentada en el Anexo técnico, no una regla de negocio.)
+> **BR-03.1 — Solo se lleva a Google Calendar una cita vigente de un estudiante conectado.** Una cita se envía al calendario de Google del estudiante solo si (a) su titular tiene una conexión con Google en estado `CONECTADA`, (b) la cita está activa (`PENDIENTE` o `CONFIRMADA`) y (c) todavía no ha terminado. Una cita cancelada, terminada o de un estudiante sin conexión no genera eventos nuevos. *(Agregada en la Entrega 2; ver §8, Registro de cambios.)*
+>
+> (La regla "UNAL-SPACE es la fuente de verdad" sigue siendo una decisión de diseño, documentada en el Anexo técnico y en ADR-0005, no una regla de negocio.)
 
 **Constraint(s)**
 > - **Políticas de Google:** el uso de datos de la cuenta del estudiante se rige por los *Google API Services User Data Policy* (uso limitado de los datos) y los Términos de Servicio de las APIs de Google.
@@ -404,3 +406,14 @@ sequenceDiagram
 - Estándar iCalendar (RFC 5545): https://datatracker.ietf.org/doc/html/rfc5545
 
 > Los enlaces y valores específicos (scopes, cuotas, tiempos de verificación) deben re-validarse al iniciar la implementación, porque Google puede modificarlos.
+
+---
+
+## 8. Registro de cambios
+
+| Fecha | Cambio | Motivo | Dónde se aplica |
+|---|---|---|---|
+| 2026-12-09 | Se agrega la regla de negocio **BR-03.1** (antes: "N/A — none identified"). | La Entrega 2 exige defender un flujo con una regla de negocio verificable. La regla ya estaba implementada (trigger `fn_encolar_sync_calendario` y `GoogleCalendarService.isReservationSchedulable`), pero no estaba registrada en el requerimiento. | `database/06_google_calendar_sync.sql` (trigger `fn_encolar_sync_calendario` y función `fn_resincronizar_citas`), `backend/src/features/google-calendar-sync/google-calendar.service.ts` (`isReservationSchedulable`), pruebas en `docs/delivery-2/README.md` |
+| 2026-12-09 | Se eligen para la Entrega 2 el **Escenario 2** (flujo principal) y el **Escenario 7** (rechazo). | Lo pide el enunciado de la Entrega 2 (§2.1). Los escenarios no cambian. | `docs/delivery-2/README.md` |
+
+El texto anterior de este documento no se reescribió: el cambio queda registrado aquí y en el historial de Git.

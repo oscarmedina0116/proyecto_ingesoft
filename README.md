@@ -8,6 +8,9 @@
 - **David Fernando Ordoñez Pérez** (`@dordonezpe`)
 - **Juan Sebastián Rodríguez León** (`@jrodriguezleo`)
 
+> **Entrega 2 — flujo que se defiende:** [REQ-03](docs/requirements/REQ-03.md) / [HU-003](docs/user-stories/HU-003.md), sincronización de citas con Google Calendar. Escenario 2 (principal), Escenario 7 (rechazo) y regla BR-03.1.
+> Versión defendida: tag `v1.0-delivery-2`. Trazabilidad, pruebas y guion de la demo en [`docs/delivery-2/`](docs/delivery-2/README.md). Documentación de interfaz en [`docs/api/openapi.yaml`](docs/api/openapi.yaml).
+
 ---
 
 ## Tabla de Contenidos
@@ -20,7 +23,8 @@
 7. [Referencia de Endpoints de la API REST](#7-referencia-de-endpoints-de-la-api-rest)
 8. [Guía de Instalación y Ejecución Paso a Paso](#8-guía-de-instalación-y-ejecución-paso-a-paso)
 9. [Pruebas Automatizadas](#9-pruebas-automatizadas)
-10. [Licencia de Software (MIT License)](#10-licencia-de-software-mit-license)
+10. [Uso de herramientas de IA](#10-uso-de-herramientas-de-ia)
+11. [Licencia de Software (MIT License)](#11-licencia-de-software-mit-license)
 
 ---
 
@@ -339,6 +343,19 @@ cd backend
 npm test
 ```
 
+**Pruebas de persistencia (Entrega 2).** [`google-calendar.persistence.test.ts`](backend/src/features/google-calendar-sync/google-calendar.persistence.test.ts) corre contra una base PostgreSQL **de prueba**, separada de la de desarrollo:
+
+1. Con PostgreSQL 16+ corriendo (por ejemplo `docker compose up -d`), deja en `backend/.env` la línea `TEST_DATABASE_URL` que trae `.env.example` (base `unal_space_test`).
+2. Ejecuta `npm test` en `backend/`. Las pruebas borran y recrean `unal_space_test`, cargan `database/DB-UnalSpace.sql` con sus datos de prueba y deshacen cada prueba al terminar. La base de desarrollo (`unal_space`) no se toca.
+3. Sin `TEST_DATABASE_URL`, esas tres pruebas aparecen como *skipped*.
+
+Para solo las pruebas del flujo de la Entrega 2:
+
+```bash
+cd backend
+npx vitest run src/features/google-calendar-sync
+```
+
 Para verificar la compilación estricta de TypeScript en ambos proyectos:
 
 ```bash
@@ -348,7 +365,20 @@ npm --prefix frontend run build
 
 ---
 
-## 10. Licencia de Software (MIT License)
+## 10. Uso de herramientas de IA
+
+El curso permite usar asistentes de IA y pide declararlo. Cada integrante debe poder explicar cualquier archivo del flujo que se defiende.
+
+| Herramienta | Dónde | Para qué |
+| --- | --- | --- |
+| Claude (Anthropic) | Commits firmados por "Claude" o con la línea `Co-Authored-By: Claude` (por ejemplo, "Reorganizar estructura del repositorio" y los PR de SCRUM-9) | Reorganización del repositorio; validación de respuestas del API (SCRUM-9); eliminación de secretos publicados; pruebas de controlador, regla de negocio y persistencia de la Entrega 2; `docs/api/openapi.yaml`; `docs/delivery-2/`; guion de la demo; capturas de Google Cloud; secciones de este README; borrador de la presentación |
+| [completar: otras herramientas del equipo] | [completar] | [completar] |
+
+> Cada integrante debe completar la tabla con las herramientas que usó en su parte y revisar lo generado con IA en su área antes de la defensa.
+
+---
+
+## 11. Licencia de Software (MIT License)
 
 Este proyecto se distribuye bajo la **Licencia MIT (MIT License)** con fines académicos e institucionales para la **Universidad Nacional de Colombia (Sede Bogotá)**.
 

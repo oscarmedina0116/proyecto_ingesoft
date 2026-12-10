@@ -1,0 +1,338 @@
+openapi: 3.0.3
+info:
+  title: UNAL-SPACE · Flujo de HU-003 (Google Calendar)
+  version: 1.0.0-delivery-2
+  description: |
+    Endpoints del flujo que se defiende en la Entrega 2: **REQ-03 / HU-003**,
+    Escenario 2 (cita nueva visible en Google Calendar) y Escenario 7 (permisos denegados).
+
+    Parte del contrato de interfaz de la Entrega 1 (`docs/design/02_Interaction_and_Data_Design.md`, §3)
+    en lo que comparte con este flujo: autenticación institucional con JWT y la misma forma de error
+    `{ success, errorCode, message }`.
+
+    **Autenticación.** Las rutas marcadas con `bearerAuth` esperan `Authorization: Bearer <token>`,
+    obtenido con `POST /api/auth/session`. Ojo: en el MVP, una petición sin token o con un token
+    inválido **no se rechaza**; se atiende como el estudiante de demostración (`carodriguezm@unal.edu.co`).
+
+    Este archivo no contiene contraseñas, tokens ni secretos: los valores de ejemplo son ficticios.
+servers:
+  - url: http://localhost:3001
+    description: Backend local (ver README, paso 3)
+tags:
+  - name: Sesión
+  - name: Conexión con Google
+  - name: Citas
+paths:
+  /api/auth/session:
+    post:
+      tags: [Sesión]
+      summary: Inicia sesión con un correo institucional y devuelve un JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [correo]
+              properties:
+                correo:
+                  type: string
+                  format: email
+                  pattern: '@unal\.edu\.co$'
+            examples:
+              estudiante:
+                value: { correo: carodriguezm@unal.edu.co }
+      responses:
+        '200':
+          description: Sesión creada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  data:
+                    type: object
+                    properties:
+                      token: { type: string, description: JWT firmado por el backend }
+                      activeUser: { type: object }
+        '403':
+          description: El correo no es @unal.edu.co
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                success: false
+                errorCode: INVALID_INSTITUTIONAL_EMAIL
+                message: 'Correo inválido: Debe ingresar una cuenta institucional con dominio @unal.edu.co.'
+
+  /api/google-calendar/status:
+    get:
+      tags: [Conexión con Google]
+      summary: Estado de la conexión del estudiante con Google Calendar
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Estado actual
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { $ref: '#/components/schemas/ConnectionStatus' }
+              examples:
+                conectado:
+                  value:
+                    success: true
+                    data:
+                      estadoCodigo: CONECTADA
+                      estadoTexto: Conectado
+                      googleEmail: unalspace@gmail.com
+                      calendarioId: 'ejemplo-calendario@group.calendar.google.com'
+                      calendarioNombre: UNAL-SPACE
+                      scopesSolicitados: ['https://www.googleapis.com/auth/calendar.app.created', openid, email]
+                      descripcionPermisos: 'UNAL-SPACE solicita únicamente permiso para crear y gestionar un calendario secundario propio llamado "UNAL-SPACE" (calendar.app.created) y leer tu correo electrónico vinculado, sin acceder ni modificar tus demás calendarios personales.'
+                      oauthConfiguradoEnServidor: true
+                      mensajeEstado: null
+                      conectadoEn: '2026-12-10T14:05:00.000Z'
+                noConectado:
+                  description: Estado después de negar el permiso (Escenario 7)
+                  value:
+                    success: true
+                    data:
+                      estadoCodigo: DESCONECTADA
+                      estadoTexto: No conectado
+                      googleEmail: null
+                      calendarioId: null
+                      calendarioNombre: UNAL-SPACE
+                      scopesSolicitados: ['https://www.googleapis.com/auth/calendar.app.created', openid, email]
+                      descripcionPermisos: 'UNAL-SPACE solicita únicamente permiso para crear y gestionar un calendario secundario propio llamado "UNAL-SPACE" (calendar.app.created) y leer tu correo electrónico vinculado, sin acceder ni modificar tus demás calendarios personales.'
+                      oauthConfiguradoEnServidor: true
+                      mensajeEstado: null
+                      conectadoEn: null
+
+  /api/google-calendar/oauth/authorize:
+    post:
+      tags: [Conexión con Google]
+      summary: Devuelve la URL de consentimiento de Google (OAuth 2.0 + PKCE)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: URL a la que el frontend redirige al estudiante
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    required: [authorizationUrl, scopes, calendarName, descripcionPermisos]
+                    properties:
+                      authorizationUrl: { type: string, format: uri, description: 'Siempre https://accounts.google.com/...' }
+                      scopes: { type: array, items: { type: string } }
+                      calendarName: { type: string }
+                      descripcionPermisos: { type: string }
+        '503':
+          description: OAuth no está configurado en el servidor (faltan GOOGLE_CLIENT_ID o GOOGLE_CLIENT_SECRET)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/google-calendar/oauth/callback:
+    get:
+      tags: [Conexión con Google]
+      summary: Regreso desde Google después del consentimiento
+      description: |
+        Google redirige aquí al navegador; no lo llama el frontend. Responde siempre con una
+        redirección al frontend (`FRONTEND_APP_URL`) con `?googleCalendar=connected|denied|error`.
+
+        **Escenario 7 (rechazo).** Si el estudiante pulsa "Cancelar" en Google, llega `error=access_denied`:
+        el backend no canjea ningún código, no guarda nada en `conexiones_google` y redirige a
+        `?googleCalendar=denied`. El frontend muestra: "No se conectó tu Google Calendar porque no
+        autorizaste el acceso. Tus citas siguen guardadas en UNAL-SPACE."
+      parameters:
+        - { name: code, in: query, required: false, schema: { type: string }, description: Código de autorización (flujo exitoso) }
+        - { name: state, in: query, required: false, schema: { type: string }, description: JWT firmado con el usuario y el verificador PKCE }
+        - { name: error, in: query, required: false, schema: { type: string }, example: access_denied }
+      responses:
+        '302':
+          description: Redirección al frontend
+          headers:
+            Location:
+              schema: { type: string }
+              examples:
+                conectado: { value: 'http://localhost:5173/?googleCalendar=connected' }
+                denegado: { value: 'http://localhost:5173/?googleCalendar=denied' }
+                error: { value: 'http://localhost:5173/?googleCalendar=error' }
+
+  /api/availability/reservations:
+    post:
+      tags: [Citas]
+      summary: Agenda una cita (dispara la sincronización con Google si el estudiante está conectado)
+      description: |
+        **Escenario 2 (flujo principal).** Al guardar la reserva, el trigger `fn_encolar_sync_calendario`
+        crea una tarea en `sincronizaciones_calendario` solo si se cumple la regla **BR-03.1**
+        (estudiante con conexión `CONECTADA` y cita `PENDIENTE` o `CONFIRMADA`). El backend intenta
+        enviarla a Google en el momento y, si falla, el worker la reintenta.
+
+        Nota del MVP: el cuerpo acepta `usuarioId`, y si no llega se usa el del token.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [espacioId]
+              properties:
+                espacioId: { type: string, format: uuid }
+                usuarioId: { type: string, format: uuid }
+                disciplinaCodigo: { type: string, enum: [FUTBOL_11, FUTBOL_SALA, BALONCESTO, VOLEIBOL, TENIS] }
+                fecha: { type: string, pattern: '^\d{4}-\d{2}-\d{2}$', example: '2026-12-16' }
+                horaInicio: { type: string, pattern: '^\d{2}:\d{2}$', example: '10:00' }
+                duracionMinutos: { type: integer, minimum: 60, maximum: 120, default: 60 }
+            example:
+              espacioId: b0000000-0000-4bbb-bbbb-000000000004
+              disciplinaCodigo: FUTBOL_SALA
+              fecha: '2026-12-16'
+              horaInicio: '10:00'
+              duracionMinutos: 60
+      responses:
+        '201':
+          description: Cita creada; incluye el resultado de la sincronización
+          content:
+            application/json:
+              example:
+                success: true
+                data:
+                  reservaId: 7f1c2b3a-0000-4000-8000-000000000001
+                  mensaje: 'Reserva confirmada para Cancha Techada Mixta 1 (10:00 - 11:00). Estado actualizado a "Ocupado".'
+                  fechaInicio: '2026-12-16T15:00:00.000Z'
+                  fechaFin: '2026-12-16T16:00:00.000Z'
+                  sincronizacion:
+                    sincronizacionEncolada: true
+                    estadoSincronizacion: SINCRONIZADA
+                    textoUi: Sincronizada
+                    googleEventId: 7f1c2b3a000040008000000000000001
+                    duracionMs: 840
+                    advertenciaToast: null
+        '400':
+          description: Datos inválidos (por ejemplo, fecha mal formada o duración fuera de 60 a 120 minutos)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, errorCode: VALIDATION_ERROR, message: 'El formato de fecha debe ser YYYY-MM-DD' }
+        '404':
+          description: El espacio no existe o está inactivo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, errorCode: SPACE_NOT_FOUND, message: 'El espacio solicitado no existe o fue retirado del sistema.' }
+        '409':
+          description: La base de datos rechaza la reserva (franja cruzada, fuera de horario, fin de semana, otra reserva el mismo día)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, errorCode: BUSINESS_RULE_VIOLATION, message: '[UNAL SPACE] Reserva rechazada por PostgreSQL (EXCLUDE USING gist): El espacio ya tiene una reserva activa en ese rango horario.' }
+
+  /api/google-calendar/reservations:
+    get:
+      tags: [Citas]
+      summary: Lista las citas del estudiante con su estado de sincronización
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Citas del estudiante
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReservationSync' }
+
+  /api/google-calendar/reservations/{reservaId}/retry:
+    post:
+      tags: [Citas]
+      summary: Reintenta a mano la sincronización de una cita
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: reservaId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Resultado del reintento
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data: { $ref: '#/components/schemas/SyncFeedback' }
+        '400':
+          description: '`reservaId` no es un UUID'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { success: false, errorCode: VALIDATION_ERROR, message: 'El identificador de la cita (reservaId) debe ser un UUID válido.' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Error:
+      type: object
+      required: [success, errorCode, message]
+      properties:
+        success: { type: boolean, example: false }
+        errorCode: { type: string }
+        message: { type: string }
+    ConnectionStatus:
+      type: object
+      properties:
+        estadoCodigo: { type: string, enum: [CONECTADA, RECONEXION_REQUERIDA, DESCONECTADA] }
+        estadoTexto: { type: string, enum: [Conectado, 'Reconexión requerida', No conectado] }
+        googleEmail: { type: string, nullable: true }
+        calendarioId: { type: string, nullable: true }
+        calendarioNombre: { type: string }
+        scopesSolicitados: { type: array, items: { type: string } }
+        descripcionPermisos: { type: string }
+        oauthConfiguradoEnServidor: { type: boolean }
+        mensajeEstado: { type: string, nullable: true }
+        conectadoEn: { type: string, format: date-time, nullable: true }
+    SyncFeedback:
+      type: object
+      properties:
+        sincronizacionEncolada: { type: boolean }
+        estadoSincronizacion: { $ref: '#/components/schemas/SyncState' }
+        textoUi: { type: string }
+        googleEventId: { type: string, nullable: true }
+        duracionMs: { type: number, nullable: true }
+        advertenciaToast: { type: string, nullable: true }
+    SyncState:
+      type: string
+      enum: [PENDIENTE, SINCRONIZADA, ERROR, RECONEXION_REQUERIDA, OMITIDA, SIN_CONEXION]
+    ReservationSync:
+      type: object
+      properties:
+        reservaId: { type: string, format: uuid }
+        espacioNombre: { type: string }
+        fechaLocal: { type: string, example: '2026-12-16' }
+        horaInicioLocal: { type: string, example: '10:00' }
+        horaFinLocal: { type: string, example: '11:00' }
+        inicioIso: { type: string, format: date-time }
+        finIso: { type: string, format: date-time }
+        googleEventId: { type: string }
+        estadoSincronizacion: { $ref: '#/components/schemas/SyncState' }
+        textoSincronizacionUi: { type: string }
+        intentos: { type: integer, minimum: 0 }
+        puedeReintentar: { type: boolean }
+        puedeAgendarEnGoogle: { type: boolean, description: 'Regla BR-03.1: activa, futura y aún no sincronizada' }
+        googleCalendarTemplateUrl: { type: string }
+        icsDownloadUrl: { type: string }
